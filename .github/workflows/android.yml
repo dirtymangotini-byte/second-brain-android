@@ -1,0 +1,204 @@
+name: Android APK
+
+# A green push to main publishes a new release tagged v<version> when that tag does not
+# exist yet, then updates the android-latest catch-up release with the same APK.
+# An existing version tag is never changed or overwritten. Bump versionName and
+# versionCode for every new release.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Unit tests, lint and debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Unit tests, lint and build
+        run: gradle testDebugUnitTest lintDebug assembleDebug --no-daemon --console=plain
+
+      - name: Read app version
+        id: version
+        run: |
+          version_name=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -1)
+          version_code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          test -n "$version_name"
+          test -n "$version_code"
+          echo "name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+
+      - name: Collect APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk "second-brain-${{ steps.version.outputs.name }}-debug.apk"
+          ls -l "second-brain-${{ steps.version.outputs.name }}-debug.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: second-brain-apk
+          path: second-brain-${{ steps.version.outputs.name }}-debug.apk
+          if-no-files-found: error
+          retention-days: 90
+
+  emulator:
+    name: Emulator UI journey
+    needs: build
+    # The Android emulator action is supported on the 24.04 runner image.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: second-brain-apk
+          path: apk
+
+      - name: Run emulator UI tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash .github/scripts/emulator-test.sh
+
+  publish:
+    name: Publish release
+    needs: [build, emulator]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: second-brain-apk
+          path: dist
+
+      - name: Read app version
+        id: version
+        run: |
+          version_name=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts | head -1)
+          version_code=$(sed -n 's/.*versionCode = \([0-9]*\).*/\1/p' app/build.gradle.kts | head -1)
+          test -n "$version_name"
+          test -n "$version_code"
+          echo "name=$version_name" >> "$GITHUB_OUTPUT"
+          echo "code=$version_code" >> "$GITHUB_OUTPUT"
+
+      # Never move or overwrite an existing version tag. A new version needs a bump of
+      # versionName (and versionCode) in app/build.gradle.kts.
+      - name: Check release tag
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          if gh release view "v${VERSION}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Tag v${VERSION} already exists. This version will not be published or changed again."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish versioned release
+        if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          cat > release-notes.md <<EOF
+          Version ${VERSION} · build ${BUILD}
+
+          Second Brain ${VERSION} is the first phone-first notebook build.
+
+          What you can do:
+          - Capture a quick note into the Inbox, or open the editor for a longer note.
+          - Add tags, pin notes, file them out of the Inbox, and archive or restore them.
+          - Write tasks inside notes: - [ ] Call Sam @due(2026-12-31). Open tasks appear in the Tasks tab.
+          - Open one daily note per day. It starts in the Inbox.
+          - Search titles, notes and tags with full-text search, with an option to include archived notes.
+          - Export Markdown or plain text as a zip, back up as JSON, and restore from a JSON backup with a preview.
+          - Check for a newer version in Settings → App updates and install it from inside the app.
+
+          APK: second-brain-${VERSION}-debug.apk (versionName ${VERSION}, versionCode ${{ steps.version.outputs.code }}, build ${BUILD}, commit ${{ github.sha }}).
+
+          Not in this build: wiki links and backlinks, share-into-app, widget or voice capture, AI, meaning search and the weekly review. Sources are in the README.
+          EOF
+          gh release create "v${VERSION}" "dist/second-brain-${VERSION}-debug.apk" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "Second Brain ${VERSION}" \
+            --latest \
+            --notes-file release-notes.md
+
+      # Older installs look at the android-latest page to catch up. It is updated only
+      # when a new versioned release is created. The in-app updater reads the newest
+      # versioned release first.
+      - name: Update android-latest release
+        if: steps.check.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.name }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          cat > latest-notes.md <<EOF
+          Version ${VERSION} · build ${BUILD}
+
+          This page points at the newest APK: Second Brain ${VERSION}, build ${BUILD} (commit ${{ github.sha }}).
+
+          The APK file is named second-brain-${VERSION}-debug.apk. The versioned release for this build is tagged v${VERSION}.
+          EOF
+          if gh release view android-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload android-latest "dist/second-brain-${VERSION}-debug.apk" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit android-latest \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Second Brain — Android APK" \
+              --notes-file latest-notes.md
+          else
+            gh release create android-latest "dist/second-brain-${VERSION}-debug.apk" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "Second Brain — Android APK" \
+              --latest=false \
+              --notes-file latest-notes.md
+          fi
