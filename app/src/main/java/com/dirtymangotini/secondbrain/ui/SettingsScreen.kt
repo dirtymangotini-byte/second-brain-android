@@ -5,8 +5,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -53,7 +53,7 @@ fun SettingsScreen(
         PaperCard {
             SectionLabel("App updates")
             Text(
-                text = "Second Brain uses the internet only to check GitHub Releases for a newer version and download its APK. Notes, tasks, search and exports stay on this phone.",
+                text = "Second Brain uses the internet only to check GitHub Releases for a newer version and download its APK. Notes, tasks, search, shared text, voice text and exports stay on this phone.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Ink,
                 modifier = Modifier.padding(top = 8.dp)
@@ -68,7 +68,7 @@ fun SettingsScreen(
                 onClick = onCheckUpdates,
                 enabled = !update.checking && !update.downloading,
                 shape = MaterialTheme.shapes.large,
-                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).height(48.dp).testTag("check_updates")
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp).defaultMinSize(minHeight = 48.dp).testTag("check_updates")
             ) {
                 if (update.checking) {
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
@@ -102,7 +102,7 @@ fun SettingsScreen(
                     },
                     enabled = !update.downloading,
                     shape = MaterialTheme.shapes.large,
-                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp).height(48.dp).testTag("update_action")
+                    modifier = Modifier.fillMaxWidth().padding(top = 12.dp).defaultMinSize(minHeight = 48.dp).testTag("update_action")
                 ) {
                     if (update.downloading) {
                         CircularProgressIndicator(
@@ -177,6 +177,8 @@ fun SettingsScreen(
                 text = "• No account, no cloud sync, no analytics.\n" +
                     "• Notes live in a private database on this phone. Android backup and device transfer are off.\n" +
                     "• INTERNET is used only for the update check and APK download.\n" +
+                    "• RECORD_AUDIO is used only while you tap Voice memo. Speech runs on-device, in English, with no cloud speech fallback.\n" +
+                    "• Shared text, the widget and the tile only add text to your local Inbox. Shared pages are not fetched.\n" +
                     "• REQUEST_INSTALL_PACKAGES lets Second Brain hand a downloaded update to Android's installer. Android still asks you.\n" +
                     "• Everything else works offline. In this version, search is text-only and there is no AI.",
                 style = MaterialTheme.typography.bodyMedium,
@@ -204,7 +206,7 @@ private fun SettingsButton(
     OutlinedButton(
         onClick = onClick,
         shape = MaterialTheme.shapes.large,
-        modifier = modifier.fillMaxWidth().height(48.dp).testTag(tag)
+        modifier = modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).testTag(tag)
     ) {
         Text(text)
     }

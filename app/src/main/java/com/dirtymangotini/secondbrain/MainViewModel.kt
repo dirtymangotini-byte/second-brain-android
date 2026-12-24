@@ -4,15 +4,18 @@ import android.app.Application
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dirtymangotini.secondbrain.capture.CaptureEntry
 import com.dirtymangotini.secondbrain.data.AppDatabase
 import com.dirtymangotini.secondbrain.data.AppRepository
 import com.dirtymangotini.secondbrain.data.ExportKind
+import com.dirtymangotini.secondbrain.data.NoteLinkRow
 import com.dirtymangotini.secondbrain.data.SearchHit
 import com.dirtymangotini.secondbrain.data.TaskRow
 import com.dirtymangotini.secondbrain.data.UpdatePrefs
 import com.dirtymangotini.secondbrain.domain.BackupCodec
 import com.dirtymangotini.secondbrain.domain.BackupFile
 import com.dirtymangotini.secondbrain.domain.RestorePreview
+import com.dirtymangotini.secondbrain.ui.NoteDraft
 import com.dirtymangotini.secondbrain.updates.UpdateCheck
 import com.dirtymangotini.secondbrain.updates.UpdateInfo
 import com.dirtymangotini.secondbrain.updates.UpdateManager
@@ -50,6 +53,13 @@ data class RestoreCandidate(
     val preview: RestorePreview
 )
 
+/** A one-shot request from a share intent, the widget or the tile. */
+data class EntryRequest(
+    val openInbox: Boolean = false,
+    val quickCapture: Boolean = false,
+    val id: Long = System.nanoTime()
+)
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application
@@ -61,6 +71,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val tasks: StateFlow<List<TaskRow>> = repository.observeOpenTasks()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val links: StateFlow<List<NoteLinkRow>> = repository.observeLinks()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val searchQuery = MutableStateFlow("")
@@ -83,6 +96,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _openNoteRequests = MutableSharedFlow<Long>(extraBufferCapacity = 1)
     val openNoteRequests = _openNoteRequests.asSharedFlow()
 
+    private val _entryRequest = MutableStateFlow<EntryRequest?>(null)
+    val entryRequest: StateFlow<EntryRequest?> = _entryRequest.asStateFlow()
+
     init {
         // One quiet check at app start, at most once a day, never blocking the UI.
         viewModelScope.launch { autoCheckForUpdate() }
@@ -93,6 +109,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------------------------------------------------------------- Notes and capture
+
+    /** Handles a share (ACTION_SEND text/plain) or a quick capture request from the widget or tile. */
+    fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        if (CaptureEntry.isQuickCapture(intent)) {
+            _entryRequest.value = EntryRequest(openInbox = true, quickCapture = true)
+            return
+        }
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/plain") == true) {
+            val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+            _entryRequest.value = EntryRequest(openInbox = true)
+            if (text.isNotEmpty()) {
+                viewModelScope.launch {
+                    runCatching { repository.quickCapture(text) }
+                        .onSuccess { _messages.emit("Shared text saved to Inbox.") }
+                        .onFailure { _messages.emit("Could not save the shared text.") }
+                }
+            }
+        }
+    }
+
+    fun consumeEntryRequest() {
+        _entryRequest.value = null
+    }
 
     fun quickCapture(text: String) {
         if (text.isBlank()) return
@@ -109,6 +149,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { _messages.emit("Could not open today's daily note.") }
         }
     }
+
+    private suspend fun saveDraft(noteId: Long?, draft: NoteDraft): Long =
+        repository.saveNote(
+            noteId = noteId,
+            title = draft.title,
+            body = draft.body,
+            tags = draft.tags,
+            inInbox = draft.inInbox,
+            pinned = draft.pinned,
+            archived = draft.archived
+        )
 
     fun saveNote(
         noteId: Long?,
@@ -128,6 +179,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _messages.emit("Note saved.")
             }.onFailure {
                 _messages.emit("Could not save the note. Your text is still in the editor.")
+            }
+        }
+    }
+
+    /** Saves the open draft first, then opens the linked note by its stored ID. */
+    fun saveNoteAndOpen(noteId: Long?, draft: NoteDraft, targetId: Long) {
+        viewModelScope.launch {
+            runCatching {
+                saveDraft(noteId, draft)
+                targetId
+            }.onSuccess { _openNoteRequests.emit(it) }
+                .onFailure { _messages.emit("Could not save the note. Your text is still in the editor.") }
+        }
+    }
+
+    /** Saves the open draft first, then creates (or opens) the note for an unresolved link. */
+    fun createLinkedNote(noteId: Long?, draft: NoteDraft, label: String) {
+        viewModelScope.launch {
+            runCatching {
+                saveDraft(noteId, draft)
+                repository.createLinkedNote(label)
+            }.onSuccess {
+                _openNoteRequests.emit(it)
+                _messages.emit("Linked note is ready in the Inbox.")
+            }.onFailure {
+                _messages.emit("Could not create the linked note. Your text is still in the editor.")
             }
         }
     }
