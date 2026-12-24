@@ -31,6 +31,8 @@ import com.dirtymangotini.secondbrain.ui.theme.Muted
 @Composable
 fun SettingsScreen(
     update: UpdateUiState,
+    aiSummary: String,
+    onOpenAiSettings: () -> Unit,
     canInstall: () -> Boolean,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
@@ -48,12 +50,29 @@ fun SettingsScreen(
             .testTag("settings_screen"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        ScreenHeader("Settings", "Updates, backups and plain facts about your data.")
+        ScreenHeader("Settings", "AI, updates, backups and plain facts about your data.")
+
+        PaperCard {
+            SectionLabel("AI (your own key)")
+            Text(
+                text = aiSummary,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Ink,
+                modifier = Modifier.padding(top = 8.dp).testTag("ai_settings_summary")
+            )
+            Text(
+                text = "AI is off until you add your own key. No provider is set by default. Your key is encrypted with Android Keystore and stays on this phone.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Muted,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+            SettingsButton("AI provider settings", "open_ai_settings", Modifier.padding(top = 10.dp), onClick = onOpenAiSettings)
+        }
 
         PaperCard {
             SectionLabel("App updates")
             Text(
-                text = "Second Brain uses the internet only to check GitHub Releases for a newer version and download its APK. Notes, tasks, search, shared text, voice text and exports stay on this phone.",
+                text = "Second Brain uses the internet to check GitHub Releases for a newer version and download its APK. It also makes AI calls only when you tap Test connection, Split with AI or Ask notes, and only to the provider you entered with your own key. Notes, tasks, search, shared text, voice text and exports stay on this phone unless you submit them to your chosen provider.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Ink,
                 modifier = Modifier.padding(top = 8.dp)
@@ -174,13 +193,15 @@ fun SettingsScreen(
         PaperCard {
             SectionLabel("Privacy and permissions")
             Text(
-                text = "• No account, no cloud sync, no analytics.\n" +
+                text = "• No account, no cloud sync, no analytics, no server of ours, no Firebase.\n" +
                     "• Notes live in a private database on this phone. Android backup and device transfer are off.\n" +
-                    "• INTERNET is used only for the update check and APK download.\n" +
+                    "• INTERNET is used for the GitHub update check and APK download, and for AI calls you start with your own key to the provider you enter in AI settings.\n" +
+                    "• Your AI key is encrypted with Android Keystore. It is never stored in plain text, exports, backups or logs.\n" +
+                    "• AI sends only what you see in the preview: brain dump text, note titles, or the context pack for a question. No AI call happens without your tap.\n" +
                     "• RECORD_AUDIO is used only while you tap Voice memo. Speech runs on-device, in English, with no cloud speech fallback.\n" +
                     "• Shared text, the widget and the tile only add text to your local Inbox. Shared pages are not fetched.\n" +
                     "• REQUEST_INSTALL_PACKAGES lets Second Brain hand a downloaded update to Android's installer. Android still asks you.\n" +
-                    "• Everything else works offline. In this version, search is text-only and there is no AI.",
+                    "• With no AI key, every note feature works offline and AI stays off.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Ink,
                 modifier = Modifier.padding(top = 8.dp)
