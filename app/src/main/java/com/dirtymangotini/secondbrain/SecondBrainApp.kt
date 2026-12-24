@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.Search
@@ -40,7 +41,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dirtymangotini.secondbrain.data.ExportKind
+import com.dirtymangotini.secondbrain.domain.ai.NoteProposal
+import com.dirtymangotini.secondbrain.ui.AiChatScreen
+import com.dirtymangotini.secondbrain.ui.AiHubScreen
+import com.dirtymangotini.secondbrain.ui.AiSettingsScreen
 import com.dirtymangotini.secondbrain.ui.BacklinkItem
+import com.dirtymangotini.secondbrain.ui.BrainDumpConfirmScreen
+import com.dirtymangotini.secondbrain.ui.BrainDumpScreen
 import com.dirtymangotini.secondbrain.ui.InboxScreen
 import com.dirtymangotini.secondbrain.ui.NoteEditorScreen
 import com.dirtymangotini.secondbrain.ui.NotesScreen
@@ -68,8 +75,15 @@ fun SecondBrainApp(vm: MainViewModel) {
     val update by vm.update.collectAsStateWithLifecycle()
     val links by vm.links.collectAsStateWithLifecycle()
     val entryRequest by vm.entryRequest.collectAsStateWithLifecycle()
+    val aiSettings by vm.aiSettings.collectAsStateWithLifecycle()
+    val aiTest by vm.aiTest.collectAsStateWithLifecycle()
+    val brainDump by vm.brainDump.collectAsStateWithLifecycle()
+    val chat by vm.chat.collectAsStateWithLifecycle()
 
     var tab by rememberSaveable { mutableStateOf("inbox") }
+    var aiScreen by rememberSaveable { mutableStateOf("hub") }
+    var brainDumpText by rememberSaveable { mutableStateOf("") }
+    var dumpProposals by remember { mutableStateOf<List<NoteProposal>?>(null) }
     var editorTarget by remember { mutableStateOf<Long?>(null) }
     var quickCaptureTick by rememberSaveable { mutableStateOf(0) }
     var searchText by rememberSaveable { mutableStateOf("") }
@@ -84,6 +98,32 @@ fun SecondBrainApp(vm: MainViewModel) {
     }
     LaunchedEffect(Unit) {
         vm.openNoteRequests.collect { editorTarget = it }
+    }
+    LaunchedEffect(Unit) {
+        vm.brainDumpEvents.collect { event ->
+            when (event) {
+                is BrainDumpEvent.Proposals -> dumpProposals = event.proposals
+                is BrainDumpEvent.SavedOne -> {
+                    dumpProposals = null
+                    brainDumpText = ""
+                    aiScreen = "hub"
+                    tab = "inbox"
+                    snackbar.showSnackbar("Saved as one note in the Inbox.")
+                }
+                is BrainDumpEvent.Saved -> {
+                    dumpProposals = null
+                    brainDumpText = ""
+                    aiScreen = "hub"
+                    tab = "inbox"
+                    val message = when (event.count) {
+                        0 -> "No notes were saved. Empty proposals were skipped."
+                        1 -> "Saved 1 note to the Inbox."
+                        else -> "Saved ${event.count} notes to the Inbox."
+                    }
+                    snackbar.showSnackbar(message)
+                }
+            }
+        }
     }
     val request = entryRequest
     LaunchedEffect(request?.id) {
@@ -149,6 +189,7 @@ fun SecondBrainApp(vm: MainViewModel) {
     }
 
     val editingId = editorTarget
+    val proposals = dumpProposals
     if (editingId != null) {
         val existing = if (editingId == 0L) null else notes.firstOrNull { it.note.id == editingId }
         val editingNoteId = editingId.takeIf { it != 0L }
@@ -188,12 +229,26 @@ fun SecondBrainApp(vm: MainViewModel) {
                 vm.createLinkedNote(editingNoteId, draft, label)
             }
         )
+    } else if (proposals != null) {
+        BrainDumpConfirmScreen(
+            proposals = proposals,
+            saving = brainDump.busy,
+            error = brainDump.error,
+            onBack = {
+                if (!brainDump.busy) {
+                    dumpProposals = null
+                    vm.clearBrainDumpError()
+                }
+            },
+            onSave = { kept -> vm.saveBrainDumpProposals(kept) }
+        )
     } else {
         val tabs = listOf(
             BottomTab("inbox", "Inbox", Icons.Rounded.Inbox),
             BottomTab("notes", "Notes", Icons.Rounded.Description),
             BottomTab("tasks", "Tasks", Icons.Rounded.TaskAlt),
             BottomTab("search", "Search", Icons.Rounded.Search),
+            BottomTab("ai", "AI", Icons.Rounded.AutoAwesome),
             BottomTab("settings", "Settings", Icons.Rounded.Settings)
         )
         Scaffold(
@@ -266,8 +321,71 @@ fun SecondBrainApp(vm: MainViewModel) {
                         onOpen = { editorTarget = it },
                         modifier = Modifier.weight(1f)
                     )
+                    "ai" -> when (aiScreen) {
+                        "settings" -> AiSettingsScreen(
+                            settings = aiSettings,
+                            test = aiTest,
+                            onBack = { aiScreen = "hub" },
+                            onSave = { provider, baseUrl, model, key ->
+                                vm.saveAiSettings(provider, baseUrl, model, key)
+                            },
+                            onRemoveKey = vm::removeAiKey,
+                            onTest = { provider, baseUrl, model, key ->
+                                vm.testAiConnection(provider, baseUrl, model, key)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        "dump" -> BrainDumpScreen(
+                            text = brainDumpText,
+                            onTextChange = {
+                                brainDumpText = it
+                                vm.clearBrainDumpError()
+                            },
+                            settings = aiSettings,
+                            state = brainDump,
+                            onBack = { aiScreen = "hub" },
+                            onOpenSettings = { aiScreen = "settings" },
+                            onSplitWithAi = { vm.aiSplitBrainDump(brainDumpText) },
+                            onSplitLocally = { vm.splitBrainDumpOnPhone(brainDumpText) },
+                            onSaveAsOneNote = { vm.saveBrainDumpAsOneNote(brainDumpText) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        "chat" -> AiChatScreen(
+                            settings = aiSettings,
+                            chat = chat,
+                            onBack = { aiScreen = "hub" },
+                            onOpenSettings = { aiScreen = "settings" },
+                            onAsk = vm::askNotes,
+                            onClearError = vm::clearChatError,
+                            onOpenNote = { editorTarget = it },
+                            onPreview = { question -> vm.contextPreview(question) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        else -> AiHubScreen(
+                            settings = aiSettings,
+                            onOpenSettings = { aiScreen = "settings" },
+                            onOpenBrainDump = {
+                                vm.clearBrainDumpError()
+                                aiScreen = "dump"
+                            },
+                            onOpenAskNotes = {
+                                vm.clearChatError()
+                                aiScreen = "chat"
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     else -> SettingsScreen(
                         update = update,
+                        aiSummary = when {
+                            !aiSettings.hasKey -> "No AI key is set. AI is off. Notes stay local."
+                            !aiSettings.ready -> "A key is saved, but the base URL or model is missing."
+                            else -> "AI is on with ${aiSettings.provider.label} (${aiSettings.model}). Calls go only to ${aiSettings.baseUrl} using your saved key."
+                        },
+                        onOpenAiSettings = {
+                            aiScreen = "settings"
+                            tab = "ai"
+                        },
                         canInstall = { vm.canInstallUpdates() },
                         onCheckUpdates = vm::checkForUpdates,
                         onDownloadUpdate = vm::downloadUpdate,
