@@ -1,7 +1,8 @@
 package com.dirtymangotini.secondbrain.ui
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,22 +24,29 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.dirtymangotini.secondbrain.data.NoteWithTags
 import com.dirtymangotini.secondbrain.ui.theme.Muted
+import kotlinx.coroutines.delay
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InboxScreen(
     notes: List<NoteWithTags>,
@@ -47,7 +55,8 @@ fun InboxScreen(
     onFile: (Long) -> Unit,
     onDaily: () -> Unit,
     onNewNote: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    focusQuickCapture: Int = 0
 ) {
     val inbox = remember(notes) {
         notes.filter { it.note.inInbox && !it.note.archived }
@@ -55,7 +64,19 @@ fun InboxScreen(
     }
     var quick by rememberSaveable { mutableStateOf("") }
     val focus = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
     val todayLabel = remember { LocalDate.now().format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())) }
+
+    // A tap on the widget or tile asks for the quick capture box with the keyboard up.
+    LaunchedEffect(focusQuickCapture) {
+        if (focusQuickCapture > 0) {
+            withFrameNanos { }
+            runCatching { focusRequester.requestFocus() }
+            delay(80)
+            keyboard?.show()
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize().testTag("inbox_list"),
@@ -77,17 +98,20 @@ fun InboxScreen(
                     minLines = 2,
                     maxLines = 5,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("quick_capture")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .testTag("quick_capture")
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp)
                 ) {
                     OutlinedButton(
                         onClick = onNewNote,
                         modifier = Modifier.testTag("open_new_note")
                     ) { Text("Open editor") }
-                    Spacer(Modifier.weight(1f))
                     Button(
                         onClick = {
                             val text = quick.trim()
@@ -104,19 +128,14 @@ fun InboxScreen(
             }
         }
         item {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+            OutlinedButton(
+                onClick = onDaily,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().testTag("daily_note")
             ) {
-                OutlinedButton(
-                    onClick = onDaily,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.testTag("daily_note")
-                ) {
-                    Icon(Icons.Rounded.Today, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Daily note · $todayLabel")
-                }
+                Icon(Icons.Rounded.Today, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Daily note · $todayLabel")
             }
         }
         item {

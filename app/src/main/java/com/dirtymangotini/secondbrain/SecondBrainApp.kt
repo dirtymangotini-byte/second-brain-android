@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dirtymangotini.secondbrain.data.ExportKind
+import com.dirtymangotini.secondbrain.ui.BacklinkItem
 import com.dirtymangotini.secondbrain.ui.InboxScreen
 import com.dirtymangotini.secondbrain.ui.NoteEditorScreen
 import com.dirtymangotini.secondbrain.ui.NotesScreen
@@ -65,9 +66,12 @@ fun SecondBrainApp(vm: MainViewModel) {
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val results by vm.searchResults.collectAsStateWithLifecycle()
     val update by vm.update.collectAsStateWithLifecycle()
+    val links by vm.links.collectAsStateWithLifecycle()
+    val entryRequest by vm.entryRequest.collectAsStateWithLifecycle()
 
     var tab by rememberSaveable { mutableStateOf("inbox") }
     var editorTarget by remember { mutableStateOf<Long?>(null) }
+    var quickCaptureTick by rememberSaveable { mutableStateOf(0) }
     var searchText by rememberSaveable { mutableStateOf("") }
     var includeArchived by rememberSaveable { mutableStateOf(false) }
     var restoreCandidate by remember { mutableStateOf<RestoreCandidate?>(null) }
@@ -80,6 +84,16 @@ fun SecondBrainApp(vm: MainViewModel) {
     }
     LaunchedEffect(Unit) {
         vm.openNoteRequests.collect { editorTarget = it }
+    }
+    val request = entryRequest
+    LaunchedEffect(request?.id) {
+        val req = request ?: return@LaunchedEffect
+        if (req.openInbox) {
+            tab = "inbox"
+            editorTarget = null
+        }
+        if (req.quickCapture) quickCaptureTick += 1
+        vm.consumeEntryRequest()
     }
     LaunchedEffect(tab) {
         if (tab == "search") {
@@ -137,12 +151,28 @@ fun SecondBrainApp(vm: MainViewModel) {
     val editingId = editorTarget
     if (editingId != null) {
         val existing = if (editingId == 0L) null else notes.firstOrNull { it.note.id == editingId }
+        val editingNoteId = editingId.takeIf { it != 0L }
+        val noteLinks = if (editingNoteId == null) emptyList() else links.filter { it.sourceNoteId == editingNoteId }
+        val backlinks = if (editingNoteId == null) {
+            emptyList()
+        } else {
+            links.filter { it.targetNoteId == editingNoteId }
+                .mapNotNull { link ->
+                    notes.firstOrNull { it.note.id == link.sourceNoteId }?.let { source ->
+                        BacklinkItem(source.note.id, source.note.title)
+                    }
+                }
+                .distinctBy { it.id }
+        }
         NoteEditorScreen(
             existing = existing,
+            allNotes = notes,
+            savedLinks = noteLinks,
+            backlinks = backlinks,
             onBack = { editorTarget = null },
             onSave = { draft ->
                 vm.saveNote(
-                    noteId = editingId.takeIf { it != 0L },
+                    noteId = editingNoteId,
                     title = draft.title,
                     body = draft.body,
                     tags = draft.tags,
@@ -150,6 +180,12 @@ fun SecondBrainApp(vm: MainViewModel) {
                     pinned = draft.pinned,
                     archived = draft.archived
                 ) { editorTarget = null }
+            },
+            onOpenLinked = { draft, targetId ->
+                vm.saveNoteAndOpen(editingNoteId, draft, targetId)
+            },
+            onCreateLinked = { draft, label ->
+                vm.createLinkedNote(editingNoteId, draft, label)
             }
         )
     } else {
@@ -200,7 +236,8 @@ fun SecondBrainApp(vm: MainViewModel) {
                         onFile = vm::fileNote,
                         onDaily = vm::openDailyNote,
                         onNewNote = { editorTarget = 0L },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        focusQuickCapture = quickCaptureTick
                     )
                     "notes" -> NotesScreen(
                         notes = notes,
