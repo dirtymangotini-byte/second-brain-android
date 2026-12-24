@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.dirtymangotini.secondbrain.domain.BackupCodec
+import com.dirtymangotini.secondbrain.domain.ai.NoteProposal
+import com.dirtymangotini.secondbrain.domain.ai.ProposedTask
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -220,5 +222,45 @@ class AppDatabaseTest {
         assertEquals(1, repo.search("morden bakery", false).size)
         assertTrue(repo.search("morden castle", false).isEmpty())
         assertTrue(repo.search("!!", false).isEmpty())
+    }
+
+    @Test
+    fun savedProposalsBecomeNormalNotesAndContextPackUsesLocalSearchHits() = runBlocking {
+        val gardenId = repo.quickCapture("Garden plans for spring onions")
+        repo.quickCapture("Car repair receipts")
+
+        val proposals = listOf(
+            NoteProposal(
+                title = "Tools",
+                body = "Need a new rake.",
+                tasks = listOf(ProposedTask("Buy rake", "2026-12-31")),
+                tags = listOf("shed"),
+                links = listOf("Garden plans for spring onions")
+            )
+        )
+        assertEquals(1, repo.saveProposals(proposals))
+        val saved = repo.observeNotes().first().first { it.note.title == "Tools" }
+        assertTrue(saved.note.inInbox)
+        assertEquals(listOf("shed"), saved.tags.map { it.name })
+        assertTrue(saved.note.body.contains("- [ ] Buy rake @due(2026-12-31)"))
+        assertTrue(saved.note.body.contains("[[Garden plans for spring onions]]"))
+        val link = repo.observeLinks().first().single { it.sourceNoteId == saved.note.id }
+        assertEquals(gardenId, link.targetNoteId)
+        assertTrue(repo.observeOpenTasks().first().any { it.task.text == "Buy rake" })
+        assertTrue(repo.allNoteTitles().contains("Tools"))
+
+        val pack = repo.buildContextPack("What did I plan for the garden onions?")
+        assertTrue(pack.notes.isNotEmpty())
+        assertEquals("Garden plans for spring onions", pack.notes.first().title)
+        assertEquals(gardenId, pack.notes.first().noteId)
+        assertTrue(pack.approxTokens <= pack.budgetTokens)
+        assertTrue(pack.userPrompt.contains("Garden plans for spring onions"))
+        assertFalse(pack.userPrompt.contains("Car repair receipts"))
+        assertTrue(pack.previewText.contains("Question: What did I plan for the garden onions?"))
+
+        // Archived notes do not go into a context pack.
+        repo.setArchived(gardenId, true)
+        val afterArchive = repo.buildContextPack("What did I plan for the garden onions?")
+        assertFalse(afterArchive.notes.any { it.noteId == gardenId })
     }
 }
