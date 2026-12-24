@@ -1,0 +1,30 @@
+name: P4 unpack (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Unpack P4 source
+        run: |
+          set -euo pipefail
+          cat .p4/part1 .p4/part2 .p4/part3 .p4/part4 .p4/part5 .p4/part6 .p4/part7 .p4/part8 | base64 -d > /tmp/p4.tar.xz
+          printf '%s  /tmp/p4.tar.xz\n' 'f65dd11f160fd132ad5ba0bc7d9f6e7cfdf29016f9aec50bf6b4ae014fa89c68' | sha256sum -c -
+          mkdir -p /tmp/p4src
+          tar -xJf /tmp/p4.tar.xz -C /tmp/p4src
+          cp -a /tmp/p4src/. .
+          rm -rf .p4
+          rm -f .github/workflows/p4-unpack.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Apply P4 0.4.0 source, tests, changelog and release notes [skip ci]"
+          git push origin HEAD:main
