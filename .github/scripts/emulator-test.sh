@@ -17,5 +17,18 @@ if [ "$rc" -ne 0 ]; then
   echo "=== failure excerpt ==="
   grep -E "FAILED|Assertion|Exception|Error|expected|Could not|tests completed" /tmp/ui.log | tail -30
   grep -h -A30 "<failure" app/build/outputs/androidTest-results/connected/debug/*.xml 2>/dev/null | head -60
+  python3 - <<'PY'
+import glob, xml.etree.ElementTree as ET
+files = glob.glob('app/build/outputs/androidTest-results/connected/debug/*.xml')
+if not files:
+    print('::error title=Emulator::No androidTest XML result files found')
+for f in files:
+    root = ET.parse(f).getroot()
+    for tc in root.iter('testcase'):
+        for fail in list(tc.iter('failure')) + list(tc.iter('error')):
+            msg = ' | '.join((fail.text or fail.get('message') or '').splitlines())[:3000]
+            name = (tc.get('classname') or '') + '.' + (tc.get('name') or '')
+            print('::error title=' + name + '::' + msg)
+PY
 fi
 exit "$rc"
