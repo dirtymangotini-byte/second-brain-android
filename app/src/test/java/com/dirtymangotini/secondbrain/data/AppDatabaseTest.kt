@@ -123,6 +123,96 @@ class AppDatabaseTest {
     }
 
     @Test
+    fun wikiLinksResolveCreateSurviveRenameAndRestore() = runBlocking {
+        val sourceId = repo.quickCapture("Link source")
+        repo.saveNote(
+            noteId = sourceId,
+            title = "Link source",
+            body = "See [[Target note]] and [[Missing note]].",
+            tags = emptyList(),
+            inInbox = true,
+            pinned = false,
+            archived = false
+        )
+        val unresolved = repo.observeLinks().first()
+        assertEquals(2, unresolved.size)
+        assertTrue(unresolved.all { it.targetNoteId == null })
+        assertEquals(listOf("Target note", "Missing note"), unresolved.map { it.targetTitle })
+
+        // Create note for an unresolved link. The source gets the new target ID at once.
+        val targetId = repo.createLinkedNote("Target note")
+        val missingId = repo.createLinkedNote("Missing note")
+        val linked = repo.observeLinks().first()
+        assertEquals(targetId, linked.single { it.targetTitle == "Target note" }.targetNoteId)
+        assertEquals(missingId, linked.single { it.targetTitle == "Missing note" }.targetNoteId)
+        assertTrue(repo.observeNotes().first().any { it.note.id == targetId && it.note.title == "Target note" })
+        assertEquals(targetId, repo.createLinkedNote("Target note"))
+
+        // Rename the target. The stored ID, the current title and the backlink all survive.
+        repo.saveNote(targetId, "Target renamed", "Target body", emptyList(), true, false, false)
+        val afterRename = repo.observeLinks().first().single { it.targetTitle == "Target note" }
+        assertEquals(sourceId, afterRename.sourceNoteId)
+        assertEquals(targetId, afterRename.targetNoteId)
+        assertEquals("Target renamed", afterRename.currentTitle)
+        assertEquals(1, repo.observeLinks().first().count { it.targetNoteId == targetId })
+
+        // Saving the source again keeps the target ID even though the body label is old.
+        repo.saveNote(
+            noteId = sourceId,
+            title = "Link source",
+            body = "See [[Target note]] and [[Missing note]].\nExtra line.",
+            tags = listOf("links"),
+            inInbox = true,
+            pinned = false,
+            archived = false
+        )
+        assertEquals(
+            targetId,
+            repo.observeLinks().first().single { it.targetTitle == "Target note" }.targetNoteId
+        )
+
+        // A JSON backup keeps the resolved target ID after the label no longer matches a title.
+        val backup = BackupCodec.decode(String(repo.exportBytes(ExportKind.JSON), Charsets.UTF_8))
+        assertEquals(
+            targetId,
+            backup.notes.single { it.id == sourceId }.links.single { it.targetTitle == "Target note" }.targetNoteId
+        )
+        repo.saveNote(sourceId, "Link source", "No links now.", emptyList(), true, false, false)
+        assertTrue(repo.observeLinks().first().none { it.sourceNoteId == sourceId })
+        repo.restore(backup)
+        val restored = repo.observeLinks().first()
+            .single { it.sourceNoteId == sourceId && it.targetTitle == "Target note" }
+        assertEquals(targetId, restored.targetNoteId)
+        assertEquals("Target renamed", restored.currentTitle)
+    }
+
+    @Test
+    fun backfillBuildsLinksFromOldBodiesOnceAndSkipsSelfLinks() = runBlocking {
+        val alphaId = repo.quickCapture("Alpha")
+        val betaId = repo.quickCapture("Beta")
+        repo.saveNote(alphaId, "Alpha", "Go to [[Beta]], [[Missing]] and [[Alpha]].", emptyList(), true, false, false)
+        repo.saveNote(betaId, "Beta", "Go to [[Alpha]].", emptyList(), true, false, false)
+
+        val raw = db.openHelper.writableDatabase
+        raw.execSQL("DELETE FROM note_links")
+        assertTrue(repo.observeLinks().first().isEmpty())
+        AppDatabase.ensureLinksBackfilled(raw)
+        val rows = repo.observeLinks().first()
+        assertEquals(3, rows.size)
+        assertEquals(betaId, rows.single { it.sourceNoteId == alphaId && it.targetTitle == "Beta" }.targetNoteId)
+        assertEquals(null, rows.single { it.sourceNoteId == alphaId && it.targetTitle == "Missing" }.targetNoteId)
+        assertEquals(alphaId, rows.single { it.sourceNoteId == betaId && it.targetTitle == "Alpha" }.targetNoteId)
+
+        // A second backfill must not overwrite IDs after a rename.
+        repo.saveNote(betaId, "Beta renamed", "Go to [[Alpha]].", emptyList(), true, false, false)
+        AppDatabase.ensureLinksBackfilled(raw)
+        assertEquals(
+            betaId,
+            repo.observeLinks().first().single { it.targetTitle == "Beta" }.targetNoteId
+        )
+    }
+
+    @Test
     fun searchIsPrefixBasedAndRequiresAllWords() = runBlocking {
         repo.quickCapture("Morden house visit notes")
         repo.quickCapture("Morden bakery list")

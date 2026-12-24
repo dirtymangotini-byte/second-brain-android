@@ -69,6 +69,31 @@ class BackupCodecTest {
     }
 
     @Test
+    fun roundTripKeepsLinksAndOldBackupsWithoutLinksStillDecode() {
+        val linked = note(id = 1, body = "See [[Target]]").copy(
+            links = listOf(BackupLink(targetNoteId = 2, targetTitle = " Target "))
+        )
+        val target = note(id = 2, title = "Target renamed", body = "Body")
+        val decoded = BackupCodec.decode(BackupCodec.encode(listOf(linked, target), "0.2.0"))
+        assertEquals(listOf(BackupLink(targetNoteId = 2, targetTitle = "Target")), decoded.notes.first().links)
+        assertTrue(decoded.notes.last().links.isEmpty())
+
+        // A P1 backup has no links field. It must still decode, with no stored links.
+        val withEmptyLinks = BackupCodec.encode(listOf(note()), "0.1.0")
+        val legacy = withEmptyLinks.replace(Regex(""",\s*"links":\s*\[\s*\]"""), "")
+        assertFalse(legacy.contains("\"links\""))
+        assertTrue(BackupCodec.decode(legacy).notes.single().links.isEmpty())
+
+        assertTrue(
+            runCatching {
+                BackupCodec.decode(
+                    BackupCodec.encode(listOf(note().copy(links = listOf(BackupLink(0, "Bad")))), "0.2.0")
+                )
+            }.isFailure
+        )
+    }
+
+    @Test
     fun decodeRejectsDamagedOrForeignFiles() {
         val good = BackupCodec.encode(listOf(note()), "0.1.0")
         assertTrue(runCatching { BackupCodec.decode("{not json") }.isFailure)
