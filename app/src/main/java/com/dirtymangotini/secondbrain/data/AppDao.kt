@@ -69,6 +69,34 @@ interface AppDao {
     @Query("DELETE FROM notes_fts")
     suspend fun clearFts()
 
+    // ---------------------------------------------------------------- Wiki links
+
+    @Query("SELECT * FROM note_links WHERE sourceNoteId = :noteId ORDER BY id ASC")
+    suspend fun getLinksForSource(noteId: Long): List<NoteLinkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLinks(rows: List<NoteLinkEntity>)
+
+    @Query("DELETE FROM note_links WHERE sourceNoteId = :noteId")
+    suspend fun deleteLinksForSource(noteId: Long)
+
+    @Query("SELECT id FROM notes WHERE lower(title) = lower(:title) ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun findNoteIdByTitle(title: String): Long?
+
+    /** Fills pending links that were waiting for a note with this title. */
+    @Query("UPDATE note_links SET targetNoteId = :noteId WHERE targetNoteId IS NULL AND lower(targetTitle) = lower(:title) AND sourceNoteId != :noteId")
+    suspend fun resolveLinksForTitle(noteId: Long, title: String)
+
+    @Query(
+        "SELECT l.sourceNoteId AS sourceNoteId, l.targetNoteId AS targetNoteId, " +
+            "l.targetTitle AS targetTitle, n.title AS currentTitle, n.archived AS currentArchived " +
+            "FROM note_links l LEFT JOIN notes n ON n.id = l.targetNoteId ORDER BY l.id ASC"
+    )
+    fun observeLinks(): Flow<List<NoteLinkRow>>
+
+    @Query("DELETE FROM note_links")
+    suspend fun clearLinks()
+
     @Query("DELETE FROM note_tags")
     suspend fun clearNoteTags()
 

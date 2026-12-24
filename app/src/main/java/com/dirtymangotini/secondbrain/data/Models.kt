@@ -121,3 +121,41 @@ data class SearchHit(
     val pinned: Boolean,
     val updatedAt: Long
 )
+
+/**
+ * One `[[label]]` found in a note body. [targetNoteId] is the stable link to the target;
+ * it is null while the target note does not exist yet. [targetTitle] is the label as typed.
+ */
+@Entity(
+    tableName = "note_links",
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["sourceNoteId"],
+            onDelete = ForeignKey.CASCADE
+        ),
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["targetNoteId"],
+            onDelete = ForeignKey.SET_NULL
+        )
+    ],
+    indices = [Index("sourceNoteId"), Index("targetNoteId"), Index("targetTitle")]
+)
+data class NoteLinkEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sourceNoteId: Long,
+    val targetNoteId: Long? = null,
+    val targetTitle: String
+)
+
+/** A link with the current title of its target, so a rename shows the new name. */
+data class NoteLinkRow(
+    @ColumnInfo(name = "sourceNoteId") val sourceNoteId: Long,
+    @ColumnInfo(name = "targetNoteId") val targetNoteId: Long?,
+    @ColumnInfo(name = "targetTitle") val targetTitle: String,
+    @ColumnInfo(name = "currentTitle") val currentTitle: String?,
+    @ColumnInfo(name = "currentArchived") val currentArchived: Boolean?
+)
