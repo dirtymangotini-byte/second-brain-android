@@ -11,6 +11,11 @@ import com.dirtymangotini.secondbrain.domain.ExportCodec
 import com.dirtymangotini.secondbrain.domain.SearchQuery
 import com.dirtymangotini.secondbrain.domain.TaskParser
 import com.dirtymangotini.secondbrain.domain.WikiLinks
+import com.dirtymangotini.secondbrain.domain.ai.ContextPack
+import com.dirtymangotini.secondbrain.domain.ai.ContextPacker
+import com.dirtymangotini.secondbrain.domain.ai.NoteCandidate
+import com.dirtymangotini.secondbrain.domain.ai.NoteProposal
+import com.dirtymangotini.secondbrain.domain.ai.Proposals
 import com.dirtymangotini.secondbrain.domain.normalizeTags
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -209,6 +214,86 @@ class AppRepository(context: Context, private val db: AppDatabase) {
                 words.any { title.contains(it) }
             }.thenByDescending { it.pinned }.thenByDescending { it.updatedAt }
         )
+    }
+
+    // ---------------------------------------------------------------- AI local helpers
+
+    /** Titles of active notes, used for link suggestions and local splitting. */
+    suspend fun allNoteTitles(): List<String> =
+        dao.getAllNotes().filter { !it.note.archived }.map { it.note.title }
+
+    /**
+     * Saves the proposals the user kept on the confirm screen. Calls only after that tap.
+     * Each proposal becomes an Inbox note. Tasks and links become plain text lines that
+     * the P1 task parser and P2 link code understand.
+     */
+    suspend fun saveProposals(proposals: List<NoteProposal>): Int = db.withTransaction {
+        var saved = 0
+        for (proposal in proposals) {
+            val body = Proposals.composeBody(proposal)
+            val rawTitle = proposal.title.trim()
+            if (rawTitle.isEmpty() && body.isEmpty()) continue
+            val now = System.currentTimeMillis() + saved
+            val title = (rawTitle.ifBlank { deriveTitle(body.ifBlank { "Untitled" }) }).ifBlank { "Untitled" }
+            val note = NoteEntity(
+                title = title,
+                body = body,
+                createdAt = now,
+                updatedAt = now,
+                inInbox = true,
+                pinned = false,
+                archived = false
+            )
+            val id = dao.insertNote(note)
+            persistChildren(id, note.copy(id = id), normalizeTags(proposal.tags), now)
+            saved++
+        }
+        saved
+    }
+
+    /**
+     * Builds a context pack from local full-text search results. Search runs on the phone.
+     * Active notes only. The phrase search runs first, then each meaningful word so one
+     * missing word does not hide a useful note. The packer enforces the token budget.
+     */
+    suspend fun buildContextPack(
+        question: String,
+        budgetTokens: Int = ContextPacker.DEFAULT_BUDGET_TOKENS
+    ): ContextPack {
+        val active = dao.getAllNotes().filter { !it.note.archived }
+        val candidates = active.map { item ->
+            NoteCandidate(
+                id = item.note.id,
+                title = item.note.title,
+                body = item.note.body,
+                tags = item.tags.map { it.name },
+                updatedAt = item.note.updatedAt
+            )
+        }
+        val terms = ContextPacker.searchTerms(question)
+        val scores = LinkedHashMap<Long, Int>()
+        if (terms.isNotEmpty()) {
+            runCatching { search(terms.joinToString(" "), includeArchived = false) }
+                .getOrDefault(emptyList())
+                .forEachIndexed { index, hit ->
+                    scores[hit.noteId] = (scores[hit.noteId] ?: 0) + 1000 - index
+                }
+            for (term in terms) {
+                runCatching { search(term, includeArchived = false) }
+                    .getOrDefault(emptyList())
+                    .forEachIndexed { index, hit ->
+                        scores[hit.noteId] = (scores[hit.noteId] ?: 0) + 100 - index.coerceAtMost(90)
+                    }
+            }
+        }
+        val updatedAt = active.associate { it.note.id to it.note.updatedAt }
+        val rankedIds = scores.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<Long, Int>> { it.value }
+                    .thenByDescending { updatedAt[it.key] ?: 0L }
+            )
+            .map { it.key }
+        return ContextPacker.build(question, rankedIds, candidates, budgetTokens)
     }
 
     suspend fun exportBytes(kind: ExportKind): ByteArray = withContext(Dispatchers.IO) {

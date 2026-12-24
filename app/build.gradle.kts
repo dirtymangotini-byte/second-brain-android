@@ -18,8 +18,8 @@ android {
         applicationId = "com.dirtymangotini.secondbrain"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // With the orchestrator, each test starts with clean app data and its own process.
         testInstrumentationRunnerArguments["clearPackageData"] = "true"
@@ -67,8 +67,8 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.isIncludeAndroidResources = true
-        // Each instrumented test gets its own process and clean app data, so the P1 journey
-        // and the P2 share, widget, tile and backlink tests do not leak notes into each other.
+        // Each instrumented test gets its own process and clean app data, so the P1, P2 and
+        // P3 journeys do not leak notes or provider settings into each other.
         execution = "ANDROIDX_TEST_ORCHESTRATOR"
     }
 }
