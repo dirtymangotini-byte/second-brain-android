@@ -5,10 +5,12 @@ import androidx.room.withTransaction
 import com.dirtymangotini.secondbrain.BuildConfig
 import com.dirtymangotini.secondbrain.domain.BackupCodec
 import com.dirtymangotini.secondbrain.domain.BackupFile
+import com.dirtymangotini.secondbrain.domain.BackupLink
 import com.dirtymangotini.secondbrain.domain.BackupNote
 import com.dirtymangotini.secondbrain.domain.ExportCodec
 import com.dirtymangotini.secondbrain.domain.SearchQuery
 import com.dirtymangotini.secondbrain.domain.TaskParser
+import com.dirtymangotini.secondbrain.domain.WikiLinks
 import com.dirtymangotini.secondbrain.domain.normalizeTags
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -29,6 +31,8 @@ class AppRepository(context: Context, private val db: AppDatabase) {
 
     fun observeOpenTasks(): Flow<List<TaskRow>> = dao.observeOpenTasks()
 
+    fun observeLinks(): Flow<List<NoteLinkRow>> = dao.observeLinks()
+
     /** Saves a quick note straight into the Inbox. */
     suspend fun quickCapture(text: String): Long {
         val body = text.trim()
@@ -42,6 +46,32 @@ class AppRepository(context: Context, private val db: AppDatabase) {
             pinned = false,
             archived = false
         )
+    }
+
+    /**
+     * Returns the note with this title, creating an empty Inbox note when none exists.
+     * Pending `[[title]]` links from other notes are resolved to the returned note ID.
+     */
+    suspend fun createLinkedNote(label: String): Long = db.withTransaction {
+        val title = WikiLinks.cleanLabel(label).ifBlank { "Untitled" }
+        dao.findNoteIdByTitle(title)?.let { existing ->
+            dao.resolveLinksForTitle(existing, title)
+            return@withTransaction existing
+        }
+        val now = System.currentTimeMillis()
+        val note = NoteEntity(
+            title = title,
+            body = "",
+            createdAt = now,
+            updatedAt = now,
+            inInbox = true,
+            pinned = false,
+            archived = false
+        )
+        val id = dao.insertNote(note)
+        persistChildren(id, note.copy(id = id), emptyList(), now)
+        dao.resolveLinksForTitle(id, title)
+        id
     }
 
     /** Opens today's daily note, creating it in the Inbox if it does not exist yet. */
@@ -198,9 +228,27 @@ class AppRepository(context: Context, private val db: AppDatabase) {
             dao.clearNoteTags()
             dao.clearTasks()
             dao.clearTags()
+            dao.clearLinks()
             dao.clearNotes()
 
             val now = System.currentTimeMillis()
+            val restoredIds = file.notes.map { it.id }.toSet()
+            // Insert every note first so link targets exist before any link row is written.
+            for (backup in file.notes) {
+                dao.restoreNote(
+                    NoteEntity(
+                        id = backup.id,
+                        title = backup.title,
+                        body = backup.body,
+                        createdAt = backup.createdAt,
+                        updatedAt = backup.updatedAt,
+                        inInbox = backup.inInbox,
+                        pinned = backup.pinned,
+                        archived = backup.archived,
+                        dailyDate = backup.dailyDate
+                    )
+                )
+            }
             for (backup in file.notes) {
                 val note = NoteEntity(
                     id = backup.id,
@@ -213,14 +261,27 @@ class AppRepository(context: Context, private val db: AppDatabase) {
                     archived = backup.archived,
                     dailyDate = backup.dailyDate
                 )
-                dao.restoreNote(note)
-                persistChildren(note.id, note, backup.tags, now)
+                persistChildren(
+                    noteId = note.id,
+                    note = note,
+                    tags = backup.tags,
+                    now = now,
+                    storedLinks = backup.links,
+                    validLinkTargets = restoredIds
+                )
             }
             file.notes.size
         }
     }
 
-    private suspend fun persistChildren(noteId: Long, note: NoteEntity, tags: List<String>, now: Long) {
+    private suspend fun persistChildren(
+        noteId: Long,
+        note: NoteEntity,
+        tags: List<String>,
+        now: Long,
+        storedLinks: List<BackupLink>? = null,
+        validLinkTargets: Set<Long>? = null
+    ) {
         dao.deleteNoteTags(noteId)
         if (tags.isNotEmpty()) {
             tags.forEach { dao.insertTag(TagEntity(name = it, createdAt = now)) }
@@ -246,10 +307,43 @@ class AppRepository(context: Context, private val db: AppDatabase) {
                 tags = tags.joinToString(" ")
             )
         )
+
+        // Keep existing target IDs for labels that stay in the body. That is what makes a
+        // link survive a rename of the target note. New labels resolve by current title.
+        val previous = LinkedHashMap<String, Long?>()
+        if (storedLinks != null) {
+            storedLinks.forEach { link ->
+                val target = link.targetNoteId.takeIf { validLinkTargets == null || it in validLinkTargets }
+                previous[WikiLinks.normalizeTitle(link.targetTitle)] = target
+            }
+        } else {
+            dao.getLinksForSource(noteId).forEach { link ->
+                val key = WikiLinks.normalizeTitle(link.targetTitle)
+                if (!previous.containsKey(key)) previous[key] = link.targetNoteId
+            }
+        }
+        dao.deleteLinksForSource(noteId)
+        val rows = WikiLinks.parse(note.body).mapNotNull { label ->
+            val key = WikiLinks.normalizeTitle(label)
+            val alreadyResolved = previous.containsKey(key)
+            val targetId = if (alreadyResolved) previous[key] else dao.findNoteIdByTitle(label)
+            if (targetId == noteId) {
+                null
+            } else {
+                NoteLinkEntity(sourceNoteId = noteId, targetNoteId = targetId, targetTitle = label)
+            }
+        }
+        if (rows.isNotEmpty()) dao.insertLinks(rows)
+        // A title change can make pending links from other notes resolve to this note.
+        dao.resolveLinksForTitle(noteId, note.title)
     }
 
     private suspend fun allBackupNotes(): List<BackupNote> =
         dao.getAllNotes().map { item ->
+            val links = dao.getLinksForSource(item.note.id).mapNotNull { link ->
+                val targetId = link.targetNoteId ?: return@mapNotNull null
+                BackupLink(targetNoteId = targetId, targetTitle = link.targetTitle)
+            }
             BackupNote(
                 id = item.note.id,
                 title = item.note.title,
@@ -260,7 +354,8 @@ class AppRepository(context: Context, private val db: AppDatabase) {
                 inInbox = item.note.inInbox,
                 pinned = item.note.pinned,
                 archived = item.note.archived,
-                dailyDate = item.note.dailyDate
+                dailyDate = item.note.dailyDate,
+                links = links
             )
         }
 

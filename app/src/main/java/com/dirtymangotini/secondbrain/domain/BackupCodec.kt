@@ -6,6 +6,13 @@ import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.LocalDate
 
+/** A resolved wiki link in a backup. [targetNoteId] keeps the link working after a rename. */
+@Serializable
+data class BackupLink(
+    val targetNoteId: Long,
+    val targetTitle: String
+)
+
 /** One note in a versioned JSON backup. Tasks are derived from [body]. */
 @Serializable
 data class BackupNote(
@@ -18,7 +25,8 @@ data class BackupNote(
     val inInbox: Boolean,
     val pinned: Boolean,
     val archived: Boolean,
-    val dailyDate: String?
+    val dailyDate: String?,
+    val links: List<BackupLink> = emptyList()
 )
 
 @Serializable
@@ -91,10 +99,17 @@ object BackupCodec {
                     throw IllegalArgumentException("The backup has a note with an invalid daily date.")
                 }
             }
+            val links = note.links.map { link ->
+                require(link.targetNoteId > 0) { "The backup has a link with an invalid target." }
+                val label = link.targetTitle.trim()
+                require(label.isNotEmpty()) { "The backup has a link with no label." }
+                link.copy(targetTitle = label)
+            }.distinctBy { it.targetTitle.lowercase() }
             note.copy(
                 title = note.title.trim(),
                 tags = normalizeTags(note.tags),
-                dailyDate = daily
+                dailyDate = daily,
+                links = links
             )
         }
         return file.copy(notes = clean)
