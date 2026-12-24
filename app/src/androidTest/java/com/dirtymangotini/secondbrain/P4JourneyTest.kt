@@ -78,7 +78,7 @@ class P4JourneyTest {
         rule.onNodeWithTag("meaning_index_status").assertTextContains("Meaning index", substring = true)
         waitForTag("search_result")
         waitForText("Buy seeds for the vegetable patch and rake the beds")
-        waitForTag("meaning_score")
+        waitForText("Meaning match", substring = true)
 
         // Keyword mode still works for an exact word from the note.
         rule.onNodeWithTag("search_list").performScrollToNode(hasTestTag("search_mode_keyword"))
@@ -166,6 +166,11 @@ class P4JourneyTest {
         waitForText("Garden ideas")
         waitForText("Tools")
 
+        // Let the short "Saved …" snackbar clear so it cannot cover the AI hub button.
+        rule.waitUntil(10_000) {
+            rule.onAllNodesWithText("Saved ", substring = true).fetchSemanticsNodes().isEmpty()
+        }
+
         // Ask your notes on the on-device model: a quoted answer with a real tappable source.
         rule.onNodeWithTag("tab_ai").performClick()
         waitForTag("open_ask_notes")
@@ -177,6 +182,10 @@ class P4JourneyTest {
             .performTextReplacement("Where do onions go?")
         hideKeyboard()
         rule.onNodeWithTag("ask_notes").performScrollTo().performClick()
+        rule.waitUntil(15_000) {
+            rule.onAllNodesWithText("Asking…").fetchSemanticsNodes().isEmpty()
+        }
+        rule.onNodeWithTag("ai_chat_screen").performScrollToNode(hasTestTag("source_1"))
         waitForTag("source_1")
         waitForText("Sources used")
         rule.onNodeWithTag("source_1").performScrollTo().assertIsDisplayed().performClick()
