@@ -70,8 +70,14 @@ class P2FlowTest {
         rule.onNodeWithTag("note_body").performScrollTo().performTextClearance()
         rule.onNodeWithTag("note_body").performTextInput("See [[Al")
         waitForTag("wiki_suggestion")
-        rule.onNodeWithText("[[Alpha target note]]").performClick()
-        rule.onNodeWithTag("note_body").assertTextContains("See [[Alpha target note]]")
+        // The suggestion card sits below the multi-line Note field, so scroll to it first.
+        rule.onNodeWithTag("wiki_suggestion").performScrollTo().performClick()
+        rule.waitUntil(15_000) {
+            runCatching {
+                rule.onNodeWithTag("note_body").assertTextContains("See [[Alpha target note]]")
+                true
+            }.getOrDefault(false)
+        }
 
         // 4. Add an unresolved link. The on-screen voice disclosure is plain and present.
         rule.onNodeWithTag("note_body").performScrollTo()
