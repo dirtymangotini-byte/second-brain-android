@@ -148,20 +148,20 @@ jobs:
           cat > release-notes.md <<EOF
           Version ${VERSION} · build ${BUILD}
 
-          Second Brain ${VERSION} adds faster capture and connections.
+          Second Brain ${VERSION} adds an AI layer that uses your own key.
 
           What is new:
-          - Wiki links: type [[Note name]] in the editor and pick a suggestion as you type.
-          - Links in each note: open a linked note, or create it when no note has that name yet. Links store the target note ID, so renaming the target does not break the link.
-          - Backlinks: each note shows the notes that link to it.
-          - Share into the Inbox: share text or a link from another app. Shared pages are not fetched and no preview is made.
-          - Home screen widget and Quick Settings tile: one tap opens the Inbox with the quick capture box and keyboard ready.
-          - Voice memo: tap Voice memo in the editor. Android on-device speech adds recognised English text to the editable note. No cloud speech fallback. If on-device speech or the English pack is missing, type instead.
-          - P1 features stay: quick capture, tags, pin, archive, tasks, daily note, full-text search, exports, JSON restore and the in-app updater.
+          - AI provider settings: pick OpenAI-compatible, Anthropic Claude or Google Gemini, then enter a base URL, model name and your own API key. Test connection says plainly whether the key and model answered.
+          - Your key is encrypted with Android Keystore and kept only on this phone. It is never in plain preferences, exports, JSON backups or logs. No provider is set by default and AI is off until you add a key.
+          - Brain dump: paste a messy stream of thought. AI proposes separate notes, tasks with dates, tags and links to existing notes by title. A confirm screen lets you edit, drop or keep every proposal. Nothing is saved until you tap Save kept. With no key, save as one plain note or split on this phone with no network.
+          - Ask your notes: the context pack is built on the phone from local search results inside a token budget. Preview exactly what is sent. Answers must cite your notes and show tappable sources. If your notes do not cover the question, the answer says so. Failed calls never become answers.
+          - Plain errors for a bad key, wrong base URL, rate limit, no network and model not found.
+          - No account, no analytics, no server of ours, no Firebase. Notes stay local in Room. The only network use is the GitHub updater plus calls you start with your own key to the provider you enter.
+          - P1 and P2 features stay: quick capture, tags, pin, archive, tasks, daily note, full-text search, exports, JSON restore, wiki links, backlinks, share into Inbox, widget, tile, on-device voice memo and the in-app updater.
 
           APK: second-brain-${VERSION}-debug.apk (versionName ${VERSION}, versionCode ${{ steps.version.outputs.code }}, build ${BUILD}, commit ${{ github.sha }}).
 
-          Not in this build: AI, meaning search, weekly review, reminders, image or file sharing, cloud speech. Sources are in the README.
+          Not in this build: automatic background AI, cloud sync, accounts, analytics, reminders, image or file sharing. Sources are in the README.
           EOF
           gh release create "v${VERSION}" "dist/second-brain-${VERSION}-debug.apk" \
             --repo "$GITHUB_REPOSITORY" \
