@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.dirtymangotini.secondbrain.ai.AiSettingsStore
+import com.dirtymangotini.secondbrain.ai.HttpAiClient
 import com.dirtymangotini.secondbrain.capture.CaptureEntry
 import com.dirtymangotini.secondbrain.data.AppDatabase
 import com.dirtymangotini.secondbrain.data.AppRepository
@@ -15,11 +17,27 @@ import com.dirtymangotini.secondbrain.data.UpdatePrefs
 import com.dirtymangotini.secondbrain.domain.BackupCodec
 import com.dirtymangotini.secondbrain.domain.BackupFile
 import com.dirtymangotini.secondbrain.domain.RestorePreview
+import com.dirtymangotini.secondbrain.domain.ai.AiClient
+import com.dirtymangotini.secondbrain.domain.ai.AiConfig
+import com.dirtymangotini.secondbrain.domain.ai.AiPrompt
+import com.dirtymangotini.secondbrain.domain.ai.AiProtocols
+import com.dirtymangotini.secondbrain.domain.ai.AiProvider
+import com.dirtymangotini.secondbrain.domain.ai.AiResult
+import com.dirtymangotini.secondbrain.domain.ai.BrainDumpLocal
+import com.dirtymangotini.secondbrain.domain.ai.BrainDumpParseException
+import com.dirtymangotini.secondbrain.domain.ai.BrainDumpParser
+import com.dirtymangotini.secondbrain.domain.ai.BrainDumpPrompt
+import com.dirtymangotini.secondbrain.domain.ai.ContextPack
+import com.dirtymangotini.secondbrain.domain.ai.NoteProposal
+import com.dirtymangotini.secondbrain.domain.ai.NoteSource
+import com.dirtymangotini.secondbrain.domain.ai.RetrievalEngine
+import com.dirtymangotini.secondbrain.domain.ai.RetrievalResult
 import com.dirtymangotini.secondbrain.ui.NoteDraft
 import com.dirtymangotini.secondbrain.updates.UpdateCheck
 import com.dirtymangotini.secondbrain.updates.UpdateInfo
 import com.dirtymangotini.secondbrain.updates.UpdateManager
 import com.dirtymangotini.secondbrain.updates.UpdateResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -53,6 +71,49 @@ data class RestoreCandidate(
     val preview: RestorePreview
 )
 
+data class AiSettingsUi(
+    val provider: AiProvider = AiProvider.OPENAI_COMPATIBLE,
+    val baseUrl: String = "",
+    val model: String = "",
+    val hasKey: Boolean = false,
+    val message: String? = null,
+    val messageIsError: Boolean = false
+) {
+    val ready: Boolean get() = hasKey && baseUrl.isNotBlank() && model.isNotBlank()
+}
+
+data class AiTestUi(
+    val testing: Boolean = false,
+    val message: String? = null,
+    val success: Boolean = false
+)
+
+data class BrainDumpUiState(
+    val busy: Boolean = false,
+    val error: String? = null
+)
+
+sealed interface BrainDumpEvent {
+    data class Proposals(val proposals: List<NoteProposal>) : BrainDumpEvent
+    data class SavedOne(val noteId: Long) : BrainDumpEvent
+    data class Saved(val count: Int) : BrainDumpEvent
+}
+
+data class AiChatMessage(
+    val id: Long,
+    val question: String,
+    val answer: String,
+    val sources: List<NoteSource>,
+    val notCovered: Boolean,
+    val pack: ContextPack
+)
+
+data class AiChatUiState(
+    val busy: Boolean = false,
+    val error: String? = null,
+    val messages: List<AiChatMessage> = emptyList()
+)
+
 /** A one-shot request from a share intent, the widget or the tile. */
 data class EntryRequest(
     val openInbox: Boolean = false,
@@ -66,6 +127,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = AppRepository(app, AppDatabase.get(app))
     private val updatePrefs = UpdatePrefs(app)
     private val updates = UpdateManager(app)
+    private val aiStore = AiSettingsStore(app)
+    private val aiClient: AiClient = HttpAiClient()
+    private val retrieval = RetrievalEngine(aiClient)
+    private var aiApiKey: String? = null
+
+    private val _aiSettings = MutableStateFlow(AiSettingsUi())
+    val aiSettings: StateFlow<AiSettingsUi> = _aiSettings.asStateFlow()
+
+    private val _aiTest = MutableStateFlow(AiTestUi())
+    val aiTest: StateFlow<AiTestUi> = _aiTest.asStateFlow()
+
+    private val _brainDump = MutableStateFlow(BrainDumpUiState())
+    val brainDump: StateFlow<BrainDumpUiState> = _brainDump.asStateFlow()
+
+    private val _brainDumpEvents = MutableSharedFlow<BrainDumpEvent>(extraBufferCapacity = 4)
+    val brainDumpEvents = _brainDumpEvents.asSharedFlow()
+
+    private val _chat = MutableStateFlow(AiChatUiState())
+    val chat: StateFlow<AiChatUiState> = _chat.asStateFlow()
+    private var nextChatMessageId = 0L
 
     val notes = repository.observeNotes()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
@@ -102,6 +183,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         // One quiet check at app start, at most once a day, never blocking the UI.
         viewModelScope.launch { autoCheckForUpdate() }
+        loadAiSettings()
+    }
+
+    private fun loadAiSettings() {
+        runCatching { aiStore.load() }
+            .onSuccess { stored ->
+                aiApiKey = stored.apiKey
+                _aiSettings.value = AiSettingsUi(
+                    provider = stored.provider,
+                    baseUrl = stored.baseUrl,
+                    model = stored.model,
+                    hasKey = !stored.apiKey.isNullOrBlank()
+                )
+            }
+            .onFailure {
+                aiApiKey = null
+                _aiSettings.value = AiSettingsUi()
+            }
     }
 
     fun message(text: String) {
@@ -240,6 +339,294 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setIncludeArchived(include: Boolean) {
         includeArchived.value = include
+    }
+
+    // ---------------------------------------------------------------- AI (bring your own key)
+
+    /** Saves provider settings and encrypts a new key when one is typed. Returns true on success. */
+    fun saveAiSettings(provider: AiProvider, baseUrl: String, model: String, keyInput: String): Boolean {
+        val cleanBase = baseUrl.trim()
+        val cleanModel = model.trim()
+        if (cleanBase.isNotEmpty()) {
+            val problem = AiProtocols.validateBaseUrl(cleanBase)
+            if (problem != null) {
+                _aiSettings.update { it.copy(message = problem, messageIsError = true) }
+                return false
+            }
+        }
+        val newKey = keyInput.trim().takeIf { it.isNotEmpty() }
+        val saved = runCatching { aiStore.save(provider, cleanBase, cleanModel, newKey) }
+        if (saved.isFailure) {
+            _aiSettings.update {
+                it.copy(
+                    message = "Could not save the key safely on this phone. Nothing was changed.",
+                    messageIsError = true
+                )
+            }
+            return false
+        }
+        if (newKey != null) aiApiKey = newKey
+        val hasKey = !aiApiKey.isNullOrBlank()
+        val complete = hasKey && cleanBase.isNotEmpty() && cleanModel.isNotEmpty()
+        _aiTest.value = AiTestUi()
+        _aiSettings.value = AiSettingsUi(
+            provider = provider,
+            baseUrl = cleanBase,
+            model = cleanModel,
+            hasKey = hasKey,
+            message = if (complete) {
+                "Saved. The key is encrypted with Android Keystore and kept on this phone."
+            } else {
+                "Saved. Add a base URL, model and key to turn on AI."
+            },
+            messageIsError = false
+        )
+        return true
+    }
+
+    fun removeAiKey() {
+        runCatching { aiStore.clearKey() }
+            .onSuccess {
+                aiApiKey = null
+                _aiTest.value = AiTestUi()
+                _aiSettings.update {
+                    it.copy(hasKey = false, message = "Saved key removed. AI is off until you add a key again.", messageIsError = false)
+                }
+            }
+            .onFailure {
+                _aiSettings.update {
+                    it.copy(message = "Could not remove the key. Try again.", messageIsError = true)
+                }
+            }
+    }
+
+    /** Tests the form values (or the saved key when the field is blank). Never saves by itself. */
+    fun testAiConnection(provider: AiProvider, baseUrl: String, model: String, keyInput: String) {
+        if (_aiTest.value.testing) return
+        val cleanBase = baseUrl.trim()
+        val cleanModel = model.trim()
+        val key = keyInput.trim().ifBlank { aiApiKey.orEmpty() }
+        val problem = AiProtocols.configProblem(provider, cleanBase, cleanModel, key)
+        if (problem != null) {
+            _aiTest.value = AiTestUi(testing = false, message = problem, success = false)
+            return
+        }
+        val config = AiConfig(provider = provider, baseUrl = cleanBase, model = cleanModel, apiKey = key)
+        _aiTest.value = AiTestUi(testing = true)
+        viewModelScope.launch {
+            try {
+                when (val result = retrieval.testConnection(config)) {
+                    is AiResult.Ok -> _aiTest.value = AiTestUi(
+                        testing = false,
+                        message = "Connection works. The key and model answered.",
+                        success = true
+                    )
+                    is AiResult.Error -> _aiTest.value = AiTestUi(
+                        testing = false,
+                        message = result.message,
+                        success = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _aiTest.value = AiTestUi(
+                    testing = false,
+                    message = "The connection test could not finish. Check your network and try again.",
+                    success = false
+                )
+            }
+        }
+    }
+
+    private fun savedAiConfig(): AiConfig? {
+        val state = _aiSettings.value
+        val key = aiApiKey ?: return null
+        if (AiProtocols.configProblem(state.provider, state.baseUrl, state.model, key) != null) return null
+        return AiConfig(provider = state.provider, baseUrl = state.baseUrl, model = state.model, apiKey = key)
+    }
+
+    private fun aiSettingsMissingMessage(): String =
+        if (!_aiSettings.value.hasKey) {
+            "No AI key is set. Open AI settings and add your own key, base URL and model."
+        } else {
+            "AI settings are incomplete. Add a base URL and model in AI settings."
+        }
+
+    fun clearBrainDumpError() {
+        if (!_brainDump.value.busy && _brainDump.value.error != null) {
+            _brainDump.update { it.copy(error = null) }
+        }
+    }
+
+    /** Calls the provider with the brain dump text and current note titles. Saves nothing. */
+    fun aiSplitBrainDump(text: String) {
+        val body = text.trim()
+        if (body.isEmpty()) {
+            _brainDump.value = BrainDumpUiState(error = "Write or paste some text first.")
+            return
+        }
+        if (_brainDump.value.busy) return
+        val config = savedAiConfig()
+        if (config == null) {
+            _brainDump.value = BrainDumpUiState(error = aiSettingsMissingMessage())
+            return
+        }
+        _brainDump.value = BrainDumpUiState(busy = true)
+        viewModelScope.launch {
+            try {
+                val titles = repository.allNoteTitles()
+                val prompt = BrainDumpPrompt.build(body, titles, LocalDate.now())
+                when (val result = aiClient.complete(config, prompt)) {
+                    is AiResult.Error -> _brainDump.value = BrainDumpUiState(error = result.message)
+                    is AiResult.Ok -> {
+                        val proposals = try {
+                            BrainDumpParser.parse(result.value, titles)
+                        } catch (e: BrainDumpParseException) {
+                            _brainDump.value = BrainDumpUiState(error = e.message ?: "The AI reply could not be read. Nothing was saved.")
+                            return@launch
+                        } catch (t: Throwable) {
+                            _brainDump.value = BrainDumpUiState(error = "The AI reply could not be read. Nothing was saved.")
+                            return@launch
+                        }
+                        _brainDump.value = BrainDumpUiState()
+                        _brainDumpEvents.emit(BrainDumpEvent.Proposals(proposals))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _brainDump.value = BrainDumpUiState(error = "The AI call could not finish. Nothing was saved. Try again.")
+            }
+        }
+    }
+
+    /** Splits on the phone with no network. The proposals still go to the confirm screen. */
+    fun splitBrainDumpOnPhone(text: String) {
+        val body = text.trim()
+        if (body.isEmpty()) {
+            _brainDump.value = BrainDumpUiState(error = "Write or paste some text first.")
+            return
+        }
+        if (_brainDump.value.busy) return
+        viewModelScope.launch {
+            try {
+                val titles = repository.allNoteTitles()
+                val proposals = BrainDumpLocal.split(body, titles)
+                if (proposals.isEmpty()) {
+                    _brainDump.value = BrainDumpUiState(error = "Write or paste some text first.")
+                } else {
+                    _brainDump.value = BrainDumpUiState()
+                    _brainDumpEvents.emit(BrainDumpEvent.Proposals(proposals))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _brainDump.value = BrainDumpUiState(error = "Could not split the text. Your text is still here.")
+            }
+        }
+    }
+
+    /** The plain path that needs no AI: one Inbox note with the whole text. */
+    fun saveBrainDumpAsOneNote(text: String) {
+        val body = text.trim()
+        if (body.isEmpty()) {
+            _brainDump.value = BrainDumpUiState(error = "Write or paste some text first.")
+            return
+        }
+        if (_brainDump.value.busy) return
+        _brainDump.value = BrainDumpUiState(busy = true)
+        viewModelScope.launch {
+            try {
+                val id = repository.quickCapture(body)
+                _brainDump.value = BrainDumpUiState()
+                _brainDumpEvents.emit(BrainDumpEvent.SavedOne(id))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _brainDump.value = BrainDumpUiState(error = "Could not save the note. Your text is still here.")
+            }
+        }
+    }
+
+    /** Saves only the proposals the user kept on the confirm screen. */
+    fun saveBrainDumpProposals(proposals: List<NoteProposal>) {
+        if (proposals.isEmpty()) return
+        if (_brainDump.value.busy) return
+        _brainDump.value = BrainDumpUiState(busy = true)
+        viewModelScope.launch {
+            try {
+                val count = repository.saveProposals(proposals)
+                _brainDump.value = BrainDumpUiState()
+                _brainDumpEvents.emit(BrainDumpEvent.Saved(count))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _brainDump.value = BrainDumpUiState(error = "Could not save the notes. Your proposals are still here.")
+            }
+        }
+    }
+
+    fun clearChatError() {
+        if (!_chat.value.busy && _chat.value.error != null) {
+            _chat.update { it.copy(error = null) }
+        }
+    }
+
+    /** Builds the context pack locally for the preview dialog. Makes no network call. */
+    suspend fun contextPreview(question: String): ContextPack? {
+        val clean = question.trim()
+        if (clean.isEmpty()) return null
+        return runCatching { repository.buildContextPack(clean) }.getOrNull()
+    }
+
+    /**
+     * Builds a context pack from local search, then asks the provider. An error never
+     * becomes an answer. An uncited answer is rejected by the retrieval engine.
+     */
+    fun askNotes(question: String) {
+        val clean = question.trim()
+        if (clean.isEmpty()) {
+            _chat.update { it.copy(error = "Type a question first.") }
+            return
+        }
+        if (_chat.value.busy) return
+        val config = savedAiConfig()
+        if (config == null) {
+            _chat.update { it.copy(error = aiSettingsMissingMessage()) }
+            return
+        }
+        _chat.update { it.copy(busy = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val pack = repository.buildContextPack(clean)
+                when (val result = retrieval.answer(config, pack)) {
+                    is RetrievalResult.Error -> _chat.update {
+                        it.copy(busy = false, error = result.message)
+                    }
+                    is RetrievalResult.Answered -> {
+                        val answer = result.answer
+                        val message = AiChatMessage(
+                            id = ++nextChatMessageId,
+                            question = clean,
+                            answer = answer.answer,
+                            sources = answer.sources,
+                            notCovered = answer.notCovered,
+                            pack = pack
+                        )
+                        _chat.update { state ->
+                            state.copy(busy = false, error = null, messages = state.messages + message)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                _chat.update {
+                    it.copy(busy = false, error = "The notes question could not finish. Nothing was shown. Try again.")
+                }
+            }
+        }
     }
 
     // ---------------------------------------------------------------- Export and restore
