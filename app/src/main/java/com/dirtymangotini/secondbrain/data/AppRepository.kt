@@ -1,0 +1,278 @@
+package com.dirtymangotini.secondbrain.data
+
+import android.content.Context
+import androidx.room.withTransaction
+import com.dirtymangotini.secondbrain.BuildConfig
+import com.dirtymangotini.secondbrain.domain.BackupCodec
+import com.dirtymangotini.secondbrain.domain.BackupFile
+import com.dirtymangotini.secondbrain.domain.BackupNote
+import com.dirtymangotini.secondbrain.domain.ExportCodec
+import com.dirtymangotini.secondbrain.domain.SearchQuery
+import com.dirtymangotini.secondbrain.domain.TaskParser
+import com.dirtymangotini.secondbrain.domain.normalizeTags
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.LocalDate
+import java.util.Locale
+
+enum class ExportKind { MARKDOWN_ZIP, TEXT_ZIP, JSON }
+
+/** All reads and writes of local notes. No network code lives in this class. */
+class AppRepository(context: Context, private val db: AppDatabase) {
+
+    private val appContext = context.applicationContext
+    private val dao = db.appDao()
+
+    fun observeNotes(): Flow<List<NoteWithTags>> = dao.observeNotes()
+
+    fun observeOpenTasks(): Flow<List<TaskRow>> = dao.observeOpenTasks()
+
+    /** Saves a quick note straight into the Inbox. */
+    suspend fun quickCapture(text: String): Long {
+        val body = text.trim()
+        require(body.isNotEmpty()) { "Write something first." }
+        return saveNote(
+            noteId = null,
+            title = deriveTitle(body),
+            body = body,
+            tags = emptyList(),
+            inInbox = true,
+            pinned = false,
+            archived = false
+        )
+    }
+
+    /** Opens today's daily note, creating it in the Inbox if it does not exist yet. */
+    suspend fun openDailyNote(date: LocalDate): Long = db.withTransaction {
+        dao.findDailyNote(date.toString())?.let { return@withTransaction it.note.id }
+        val now = System.currentTimeMillis()
+        val note = NoteEntity(
+            title = "Daily note — $date",
+            body = "",
+            createdAt = now,
+            updatedAt = now,
+            inInbox = true,
+            pinned = false,
+            archived = false,
+            dailyDate = date.toString()
+        )
+        val id = dao.insertNote(note)
+        persistChildren(id, note.copy(id = id), emptyList(), now)
+        id
+    }
+
+    suspend fun saveNote(
+        noteId: Long?,
+        title: String,
+        body: String,
+        tags: List<String>,
+        inInbox: Boolean,
+        pinned: Boolean,
+        archived: Boolean
+    ): Long = db.withTransaction {
+        val existing = noteId?.let { dao.getNote(it)?.note }
+        val now = System.currentTimeMillis()
+        val cleanTitle = title.trim().ifBlank { "Untitled" }
+        val cleanTags = normalizeTags(tags)
+        val note = if (existing == null) {
+            NoteEntity(
+                title = cleanTitle,
+                body = body,
+                createdAt = now,
+                updatedAt = now,
+                inInbox = inInbox,
+                pinned = pinned,
+                archived = archived
+            )
+        } else {
+            existing.copy(
+                title = cleanTitle,
+                body = body,
+                updatedAt = now,
+                inInbox = inInbox,
+                pinned = pinned,
+                archived = archived
+            )
+        }
+        if (existing == null) {
+            val id = dao.insertNote(note)
+            persistChildren(id, note.copy(id = id), cleanTags, now)
+            id
+        } else {
+            dao.updateNote(note)
+            persistChildren(note.id, note, cleanTags, now)
+            note.id
+        }
+    }
+
+    /** Takes a note out of the Inbox without changing anything else. */
+    suspend fun fileNote(noteId: Long) {
+        val existing = dao.getNote(noteId) ?: return
+        saveNote(
+            noteId = noteId,
+            title = existing.note.title,
+            body = existing.note.body,
+            tags = existing.tags.map { it.name },
+            inInbox = false,
+            pinned = existing.note.pinned,
+            archived = existing.note.archived
+        )
+    }
+
+    /** Moves a note into or out of the archive. */
+    suspend fun setArchived(noteId: Long, archived: Boolean) {
+        val existing = dao.getNote(noteId) ?: return
+        saveNote(
+            noteId = noteId,
+            title = existing.note.title,
+            body = existing.note.body,
+            tags = existing.tags.map { it.name },
+            inInbox = existing.note.inInbox,
+            pinned = existing.note.pinned,
+            archived = archived
+        )
+    }
+
+    /** Ticks or unticks a task in its note body, then rebuilds the task index. */
+    suspend fun toggleTask(taskId: String): Boolean {
+        val noteId = taskId.substringBefore(':', "").toLongOrNull() ?: return false
+        val lineIndex = taskId.substringAfter(':', "").toIntOrNull() ?: return false
+        val existing = dao.getNote(noteId) ?: return false
+        val nextBody = TaskParser.toggle(existing.note.body, lineIndex) ?: return false
+        saveNote(
+            noteId = noteId,
+            title = existing.note.title,
+            body = nextBody,
+            tags = existing.tags.map { it.name },
+            inInbox = existing.note.inInbox,
+            pinned = existing.note.pinned,
+            archived = existing.note.archived
+        )
+        return true
+    }
+
+    suspend fun search(query: String, includeArchived: Boolean): List<SearchHit> {
+        val match = SearchQuery.ftsMatch(query) ?: return emptyList()
+        val words = SearchQuery.tokens(query)
+        val hits = dao.searchFts(match)
+        if (hits.isEmpty()) return emptyList()
+        val notes = dao.getAllNotes().associateBy { it.note.id }
+        return hits.mapNotNull { hit ->
+            val item = notes[hit.noteId] ?: return@mapNotNull null
+            if (item.note.archived && !includeArchived) return@mapNotNull null
+            val tags = item.tags.map { it.name }
+            SearchHit(
+                noteId = item.note.id,
+                title = item.note.title,
+                snippet = SearchQuery.snippet(item.note.body, tags, query),
+                tags = tags,
+                inInbox = item.note.inInbox,
+                archived = item.note.archived,
+                pinned = item.note.pinned,
+                updatedAt = item.note.updatedAt
+            )
+        }.sortedWith(
+            compareByDescending<SearchHit> { hit ->
+                val title = hit.title.lowercase(Locale.ROOT)
+                words.any { title.contains(it) }
+            }.thenByDescending { it.pinned }.thenByDescending { it.updatedAt }
+        )
+    }
+
+    suspend fun exportBytes(kind: ExportKind): ByteArray = withContext(Dispatchers.IO) {
+        val notes = allBackupNotes()
+        when (kind) {
+            ExportKind.MARKDOWN_ZIP -> ExportCodec.markdownZip(notes)
+            ExportKind.TEXT_ZIP -> ExportCodec.textZip(notes)
+            ExportKind.JSON -> BackupCodec.encode(notes, BuildConfig.VERSION_NAME).toByteArray(Charsets.UTF_8)
+        }
+    }
+
+    /** Replaces all local notes with the backup, after writing a safety copy of current data. */
+    suspend fun restore(file: BackupFile): Int = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            writeSafetyBackup()
+            dao.clearFts()
+            dao.clearNoteTags()
+            dao.clearTasks()
+            dao.clearTags()
+            dao.clearNotes()
+
+            val now = System.currentTimeMillis()
+            for (backup in file.notes) {
+                val note = NoteEntity(
+                    id = backup.id,
+                    title = backup.title,
+                    body = backup.body,
+                    createdAt = backup.createdAt,
+                    updatedAt = backup.updatedAt,
+                    inInbox = backup.inInbox,
+                    pinned = backup.pinned,
+                    archived = backup.archived,
+                    dailyDate = backup.dailyDate
+                )
+                dao.restoreNote(note)
+                persistChildren(note.id, note, backup.tags, now)
+            }
+            file.notes.size
+        }
+    }
+
+    private suspend fun persistChildren(noteId: Long, note: NoteEntity, tags: List<String>, now: Long) {
+        dao.deleteNoteTags(noteId)
+        if (tags.isNotEmpty()) {
+            tags.forEach { dao.insertTag(TagEntity(name = it, createdAt = now)) }
+            dao.insertNoteTags(tags.map { NoteTagEntity(noteId = noteId, tagName = it) })
+        }
+        dao.deleteTasks(noteId)
+        val tasks = TaskParser.parse(note.body).map { task ->
+            TaskEntity(
+                id = "$noteId:${task.lineIndex}",
+                noteId = noteId,
+                lineIndex = task.lineIndex,
+                text = task.text,
+                dueDate = task.dueDate,
+                done = task.done
+            )
+        }
+        if (tasks.isNotEmpty()) dao.insertTasks(tasks)
+        dao.upsertFts(
+            NoteFtsEntity(
+                rowId = noteId,
+                title = note.title,
+                body = note.body,
+                tags = tags.joinToString(" ")
+            )
+        )
+    }
+
+    private suspend fun allBackupNotes(): List<BackupNote> =
+        dao.getAllNotes().map { item ->
+            BackupNote(
+                id = item.note.id,
+                title = item.note.title,
+                body = item.note.body,
+                tags = item.tags.map { it.name },
+                createdAt = item.note.createdAt,
+                updatedAt = item.note.updatedAt,
+                inInbox = item.note.inInbox,
+                pinned = item.note.pinned,
+                archived = item.note.archived,
+                dailyDate = item.note.dailyDate
+            )
+        }
+
+    private suspend fun writeSafetyBackup() {
+        val dir = File(appContext.filesDir, "safety-backups").apply { mkdirs() }
+        val json = BackupCodec.encode(allBackupNotes(), BuildConfig.VERSION_NAME)
+        File(dir, "pre-restore-${System.currentTimeMillis()}.json").writeText(json, Charsets.UTF_8)
+    }
+
+    private fun deriveTitle(text: String): String {
+        val firstLine = text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        if (firstLine.length <= 60) return firstLine
+        return firstLine.take(60).trimEnd() + "…"
+    }
+}
