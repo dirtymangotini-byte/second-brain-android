@@ -2,18 +2,24 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Used only by the in-app updater: check GitHub Releases for a newer version and
-         download its APK. No note, search, task or export data is sent over the internet. -->
+         download its APK. No note, search, task, share or voice data is sent over the internet. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Lets Second Brain hand its own downloaded update to Android's package installer.
          Android asks the user to allow installs from Second Brain. Nothing installs without
          the user tapping the update button and confirming in Android's installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Used only while the user taps Voice memo in the editor. Speech is on-device only. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
-    <!-- Lets Second Brain find the Android package installer for its own update on Android 11+. -->
     <queries>
+        <!-- Lets Second Brain find the Android package installer for its own update on Android 11+. -->
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="content" android:mimeType="application/vnd.android.package-archive" />
+        </intent>
+        <!-- Lets Second Brain see whether an on-device speech recognition service exists. -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
         </intent>
     </queries>
 
@@ -31,12 +37,44 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Share text or a link into the Inbox. Shared pages are never fetched. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
+
+        <!-- Home screen widget: one tap opens quick capture with the keyboard up. -->
+        <receiver
+            android:name=".capture.CaptureWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/capture_widget_info" />
+        </receiver>
+
+        <!-- Quick Settings tile: one tap opens quick capture with the keyboard up. -->
+        <service
+            android:name=".capture.CaptureTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_capture"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <!-- Shares only the downloaded update APK with Android's package installer. -->
         <provider

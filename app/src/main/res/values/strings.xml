@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Second Brain</string>
+    <string name="widget_label">Quick capture</string>
+    <string name="widget_description">Tap to open Second Brain with the quick capture box ready.</string>
+    <string name="widget_text">Capture a thought</string>
+    <string name="tile_label">Quick capture</string>
 </resources>
