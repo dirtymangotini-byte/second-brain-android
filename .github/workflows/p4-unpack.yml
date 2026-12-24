@@ -22,7 +22,7 @@ jobs:
           tar -xJf /tmp/p4.tar.xz -C /tmp/p4src
           cp -a /tmp/p4src/. .
           rm -rf .p4
-          rm -f .github/workflows/p4-unpack.yml
+          git checkout HEAD -- .github/workflows/android.yml .github/workflows/p4-unpack.yml
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
