@@ -18,8 +18,8 @@ android {
         applicationId = "com.dirtymangotini.secondbrain"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // With the orchestrator, each test starts with clean app data and its own process.
         testInstrumentationRunnerArguments["clearPackageData"] = "true"
@@ -58,6 +58,14 @@ android {
         buildConfig = true
     }
 
+    sourceSets {
+        // Room schema JSON is on the debug test classpath for the real migration test.
+        getByName("debug").assets.srcDir("$projectDir/schemas")
+        // The repo-root CHANGELOG.md is copied into generated assets before the APK is built,
+        // so CHANGELOG.md and Settings → What's new read from one bundled source.
+        getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/changelogAssets"))
+    }
+
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -71,6 +79,24 @@ android {
         // P3 journeys do not leak notes or provider settings into each other.
         execution = "ANDROIDX_TEST_ORCHESTRATOR"
     }
+}
+
+ksp {
+    // Exports the Room schema next to the app, so migration tests create a real old database.
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+val copyChangelog by tasks.registering(Copy::class) {
+    description = "Copies the repo-root CHANGELOG.md into app assets as changelog.md."
+    from(rootProject.file("CHANGELOG.md"))
+    into(layout.buildDirectory.dir("generated/changelogAssets"))
+    rename { "changelog.md" }
+}
+
+// Make asset merges (and preBuild) wait for the single-source changelog copy.
+tasks.named("preBuild") { dependsOn(copyChangelog) }
+tasks.whenTaskAdded {
+    if (name.startsWith("merge") && name.endsWith("Assets")) dependsOn(copyChangelog)
 }
 
 dependencies {
@@ -103,6 +129,7 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
     testImplementation("org.json:json:20240303")
     testImplementation("androidx.test:core-ktx:1.6.1")
+    testImplementation("androidx.room:room-testing:2.6.1")
     testImplementation("org.robolectric:robolectric:4.14.1")
 
     androidTestImplementation(composeBom)

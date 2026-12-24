@@ -12,6 +12,17 @@ enum class AiProvider(val id: String, val label: String) {
     }
 }
 
+/** Where AI work runs: the bundled on-device model or the user's own provider key. */
+enum class AiEngine(val id: String, val label: String) {
+    BYOK("byok", "Your own key"),
+    ON_DEVICE("on_device", "On this phone (no key)");
+
+    companion object {
+        fun fromId(id: String?): AiEngine =
+            values().firstOrNull { it.id == id } ?: BYOK
+    }
+}
+
 /** Everything needed for one provider call. The key stays in memory only. */
 data class AiConfig(
     val provider: AiProvider,

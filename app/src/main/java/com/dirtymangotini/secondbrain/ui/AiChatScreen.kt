@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import com.dirtymangotini.secondbrain.AiChatMessage
 import com.dirtymangotini.secondbrain.AiChatUiState
 import com.dirtymangotini.secondbrain.AiSettingsUi
+import com.dirtymangotini.secondbrain.domain.ai.AiEngine
 import com.dirtymangotini.secondbrain.domain.ai.ContextPack
 import com.dirtymangotini.secondbrain.ui.theme.Cream
 import com.dirtymangotini.secondbrain.ui.theme.Danger
@@ -88,12 +89,22 @@ fun AiChatScreen(
         if (!settings.ready) {
             item {
                 PaperCard(modifier = Modifier.testTag("chat_no_key")) {
-                    SectionLabel(if (!settings.hasKey) "No key is set" else "AI settings are incomplete")
+                    SectionLabel(
+                        when {
+                            settings.engine == AiEngine.ON_DEVICE -> "On-device model unavailable"
+                            !settings.hasKey -> "No key is set"
+                            else -> "AI settings are incomplete"
+                        }
+                    )
                     Text(
-                        text = if (!settings.hasKey) {
-                            "No AI key is set. You can preview the context pack, but asking needs your own key. Add one in AI settings. No provider is called without your key."
-                        } else {
-                            "A key is saved, but the base URL or model is missing. Add them in AI settings. You can still preview the context pack."
+                        text = when {
+                            settings.engine == AiEngine.ON_DEVICE ->
+                                (settings.onDeviceReason ?: "The on-device model is not available on this phone.") +
+                                    " Fall back: you can still preview the context pack, or add your own key in AI settings."
+                            !settings.hasKey ->
+                                "No AI key is set. You can preview the context pack, but asking needs your own key. Add one in AI settings. No provider is called without your key."
+                            else ->
+                                "A key is saved, but the base URL or model is missing. Add them in AI settings. You can still preview the context pack."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = Ink,
@@ -115,9 +126,13 @@ fun AiChatScreen(
         } else {
             item {
                 PaperCard {
-                    SectionLabel("Provider")
+                    SectionLabel(if (settings.engine == AiEngine.ON_DEVICE) "On this phone" else "Provider")
                     Text(
-                        text = "Answers come from ${settings.provider.label} (${settings.model}) using your saved key. Only the context pack you preview is sent to ${settings.baseUrl}.",
+                        text = if (settings.engine == AiEngine.ON_DEVICE) {
+                            "Answers come from the built-in on-device model. It quotes the best matching lines from the context pack, with real note sources. No key and no network are used. Nothing leaves this phone."
+                        } else {
+                            "Answers come from ${settings.provider.label} (${settings.model}) using your saved key. Only the context pack you preview is sent to ${settings.baseUrl}."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = Ink,
                         modifier = Modifier.padding(top = 8.dp).testTag("chat_provider")
@@ -226,7 +241,11 @@ fun AiChatScreen(
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(10.dp))
                     Text(
-                        text = "Searching your notes and asking the provider…",
+                        text = if (settings.engine == AiEngine.ON_DEVICE) {
+                            "Searching your notes and asking the on-device model…"
+                        } else {
+                            "Searching your notes and asking the provider…"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = Muted
                     )
@@ -262,6 +281,7 @@ fun AiChatScreen(
         ContextPreviewDialog(
             title = previewTitle,
             pack = pack,
+            onDevice = settings.engine == AiEngine.ON_DEVICE && settings.onDeviceAvailable,
             onDismiss = { previewPack = null }
         )
     }
@@ -333,6 +353,7 @@ private fun ChatAnswerCard(
 private fun ContextPreviewDialog(
     title: String,
     pack: ContextPack,
+    onDevice: Boolean,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -363,7 +384,11 @@ private fun ContextPreviewDialog(
                     )
                 }
                 Text(
-                    text = "This is the exact text sent to your provider with your key:",
+                    text = if (onDevice) {
+                        "This is the exact context pack the on-device model reads on this phone. Nothing is sent anywhere."
+                    } else {
+                        "This is the exact text sent to your provider with your key:"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = Muted,
                     modifier = Modifier.padding(top = 10.dp)

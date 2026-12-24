@@ -5,10 +5,14 @@ import android.content.Intent
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dirtymangotini.secondbrain.ai.AiSettingsStore
+import com.dirtymangotini.secondbrain.ai.AndroidOnDeviceCapability
 import com.dirtymangotini.secondbrain.ai.HttpAiClient
+import com.dirtymangotini.secondbrain.ai.OnDeviceCapability
 import com.dirtymangotini.secondbrain.capture.CaptureEntry
 import com.dirtymangotini.secondbrain.data.AppDatabase
 import com.dirtymangotini.secondbrain.data.AppRepository
+import com.dirtymangotini.secondbrain.data.EmbeddingIndexState
+import com.dirtymangotini.secondbrain.data.EmbeddingIndexer
 import com.dirtymangotini.secondbrain.data.ExportKind
 import com.dirtymangotini.secondbrain.data.NoteLinkRow
 import com.dirtymangotini.secondbrain.data.SearchHit
@@ -19,6 +23,7 @@ import com.dirtymangotini.secondbrain.domain.BackupFile
 import com.dirtymangotini.secondbrain.domain.RestorePreview
 import com.dirtymangotini.secondbrain.domain.ai.AiClient
 import com.dirtymangotini.secondbrain.domain.ai.AiConfig
+import com.dirtymangotini.secondbrain.domain.ai.AiEngine
 import com.dirtymangotini.secondbrain.domain.ai.AiPrompt
 import com.dirtymangotini.secondbrain.domain.ai.AiProtocols
 import com.dirtymangotini.secondbrain.domain.ai.AiProvider
@@ -27,11 +32,14 @@ import com.dirtymangotini.secondbrain.domain.ai.BrainDumpLocal
 import com.dirtymangotini.secondbrain.domain.ai.BrainDumpParseException
 import com.dirtymangotini.secondbrain.domain.ai.BrainDumpParser
 import com.dirtymangotini.secondbrain.domain.ai.BrainDumpPrompt
+import com.dirtymangotini.secondbrain.domain.ai.BuiltInOnDeviceModel
 import com.dirtymangotini.secondbrain.domain.ai.ContextPack
 import com.dirtymangotini.secondbrain.domain.ai.NoteProposal
 import com.dirtymangotini.secondbrain.domain.ai.NoteSource
+import com.dirtymangotini.secondbrain.domain.ai.OnDeviceModel
 import com.dirtymangotini.secondbrain.domain.ai.RetrievalEngine
 import com.dirtymangotini.secondbrain.domain.ai.RetrievalResult
+import com.dirtymangotini.secondbrain.domain.search.SearchMode
 import com.dirtymangotini.secondbrain.ui.NoteDraft
 import com.dirtymangotini.secondbrain.updates.UpdateCheck
 import com.dirtymangotini.secondbrain.updates.UpdateInfo
@@ -77,9 +85,15 @@ data class AiSettingsUi(
     val model: String = "",
     val hasKey: Boolean = false,
     val message: String? = null,
-    val messageIsError: Boolean = false
+    val messageIsError: Boolean = false,
+    val engine: AiEngine = AiEngine.BYOK,
+    val onDeviceAvailable: Boolean = false,
+    val onDeviceReason: String? = null
 ) {
-    val ready: Boolean get() = hasKey && baseUrl.isNotBlank() && model.isNotBlank()
+    val ready: Boolean get() = when (engine) {
+        AiEngine.BYOK -> hasKey && baseUrl.isNotBlank() && model.isNotBlank()
+        AiEngine.ON_DEVICE -> onDeviceAvailable
+    }
 }
 
 data class AiTestUi(
@@ -124,12 +138,18 @@ data class EntryRequest(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application
-    private val repository = AppRepository(app, AppDatabase.get(app))
+    private val database = AppDatabase.get(app)
+    private val repository = AppRepository(app, database)
+    private val embeddingIndexer = EmbeddingIndexer(database.appDao(), repository.embeddingModel)
+    val embeddingIndex: StateFlow<EmbeddingIndexState> = embeddingIndexer.state
     private val updatePrefs = UpdatePrefs(app)
     private val updates = UpdateManager(app)
     private val aiStore = AiSettingsStore(app)
     private val aiClient: AiClient = HttpAiClient()
     private val retrieval = RetrievalEngine(aiClient)
+    private val onDeviceModel: OnDeviceModel = BuiltInOnDeviceModel()
+    private val onDeviceCheck = AndroidOnDeviceCapability(app)
+    private var onDeviceCapability = OnDeviceCapability(false)
     private var aiApiKey: String? = null
 
     private val _aiSettings = MutableStateFlow(AiSettingsUi())
@@ -159,14 +179,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val searchQuery = MutableStateFlow("")
     private val includeArchived = MutableStateFlow(false)
+    private val searchMode = MutableStateFlow(SearchMode.KEYWORD)
 
     @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
     val searchResults: StateFlow<List<SearchHit>> =
-        combine(searchQuery.debounce(120), includeArchived, notes) { query, archived, _ ->
-            query to archived
-        }.mapLatest { (query, archived) ->
-            if (query.isBlank()) emptyList() else repository.search(query, archived)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        combine(
+            searchQuery.debounce(120),
+            includeArchived,
+            searchMode,
+            notes,
+            embeddingIndex
+        ) { query, archived, mode, _, _ -> Triple(query, archived, mode) }
+            .mapLatest { (query, archived, mode) ->
+                when {
+                    query.isBlank() -> emptyList()
+                    mode == SearchMode.MEANING -> repository.searchByMeaning(query, archived)
+                    else -> repository.search(query, archived)
+                }
+            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _update = MutableStateFlow(UpdateUiState())
     val update: StateFlow<UpdateUiState> = _update.asStateFlow()
@@ -181,6 +211,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val entryRequest: StateFlow<EntryRequest?> = _entryRequest.asStateFlow()
 
     init {
+        onDeviceCapability = runCatching { onDeviceCheck.check() }.getOrElse {
+            OnDeviceCapability(false, AndroidOnDeviceCapability.LOW_MEMORY_REASON)
+        }
+        // Build the meaning index little by little in the background on this phone.
+        embeddingIndexer.start(viewModelScope)
         // One quiet check at app start, at most once a day, never blocking the UI.
         viewModelScope.launch { autoCheckForUpdate() }
         loadAiSettings()
@@ -194,12 +229,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     provider = stored.provider,
                     baseUrl = stored.baseUrl,
                     model = stored.model,
-                    hasKey = !stored.apiKey.isNullOrBlank()
+                    hasKey = !stored.apiKey.isNullOrBlank(),
+                    engine = stored.engine,
+                    onDeviceAvailable = onDeviceCapability.available,
+                    onDeviceReason = onDeviceCapability.reason
                 )
             }
             .onFailure {
                 aiApiKey = null
-                _aiSettings.value = AiSettingsUi()
+                _aiSettings.value = AiSettingsUi(
+                    onDeviceAvailable = onDeviceCapability.available,
+                    onDeviceReason = onDeviceCapability.reason
+                )
             }
     }
 
@@ -341,13 +382,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         includeArchived.value = include
     }
 
-    // ---------------------------------------------------------------- AI (bring your own key)
+    fun setSearchMode(mode: SearchMode) {
+        searchMode.value = mode
+    }
 
-    /** Saves provider settings and encrypts a new key when one is typed. Returns true on success. */
-    fun saveAiSettings(provider: AiProvider, baseUrl: String, model: String, keyInput: String): Boolean {
+    // ---------------------------------------------------------------- AI (on-device model or own key)
+
+    private fun onDeviceUnavailableMessage(): String =
+        _aiSettings.value.onDeviceReason ?: AndroidOnDeviceCapability.LOW_MEMORY_REASON
+
+    /**
+     * Saves the chosen AI engine and provider settings. In own-key mode a new key is encrypted.
+     * In on-device mode no key is needed and nothing leaves the phone.
+     */
+    fun saveAiSettings(
+        engine: AiEngine,
+        provider: AiProvider,
+        baseUrl: String,
+        model: String,
+        keyInput: String
+    ): Boolean {
         val cleanBase = baseUrl.trim()
         val cleanModel = model.trim()
-        if (cleanBase.isNotEmpty()) {
+        if (engine == AiEngine.BYOK && cleanBase.isNotEmpty()) {
             val problem = AiProtocols.validateBaseUrl(cleanBase)
             if (problem != null) {
                 _aiSettings.update { it.copy(message = problem, messageIsError = true) }
@@ -355,7 +412,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val newKey = keyInput.trim().takeIf { it.isNotEmpty() }
-        val saved = runCatching { aiStore.save(provider, cleanBase, cleanModel, newKey) }
+        val saved = runCatching { aiStore.save(provider, cleanBase, cleanModel, newKey, engine) }
         if (saved.isFailure) {
             _aiSettings.update {
                 it.copy(
@@ -367,19 +424,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (newKey != null) aiApiKey = newKey
         val hasKey = !aiApiKey.isNullOrBlank()
-        val complete = hasKey && cleanBase.isNotEmpty() && cleanModel.isNotEmpty()
+        val onDevice = engine == AiEngine.ON_DEVICE
+        val complete = if (onDevice) {
+            onDeviceCapability.available
+        } else {
+            hasKey && cleanBase.isNotEmpty() && cleanModel.isNotEmpty()
+        }
         _aiTest.value = AiTestUi()
         _aiSettings.value = AiSettingsUi(
             provider = provider,
             baseUrl = cleanBase,
             model = cleanModel,
             hasKey = hasKey,
-            message = if (complete) {
-                "Saved. The key is encrypted with Android Keystore and kept on this phone."
-            } else {
-                "Saved. Add a base URL, model and key to turn on AI."
+            engine = engine,
+            onDeviceAvailable = onDeviceCapability.available,
+            onDeviceReason = onDeviceCapability.reason,
+            message = when {
+                onDevice && !onDeviceCapability.available -> onDeviceUnavailableMessage()
+                onDevice -> "Saved. The on-device model is on. AI works on this phone with no key and no network."
+                complete -> "Saved. The key is encrypted with Android Keystore and kept on this phone."
+                else -> "Saved. Add a base URL, model and key to turn on AI."
             },
-            messageIsError = false
+            messageIsError = onDevice && !onDeviceCapability.available
         )
         return true
     }
@@ -401,8 +467,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Tests the form values (or the saved key when the field is blank). Never saves by itself. */
-    fun testAiConnection(provider: AiProvider, baseUrl: String, model: String, keyInput: String) {
+    fun testAiConnection(engine: AiEngine, provider: AiProvider, baseUrl: String, model: String, keyInput: String) {
         if (_aiTest.value.testing) return
+        if (engine == AiEngine.ON_DEVICE) {
+            _aiTest.value = if (onDeviceCapability.available) {
+                AiTestUi(
+                    testing = false,
+                    message = "On-device model works on this phone. No network or key is needed.",
+                    success = true
+                )
+            } else {
+                AiTestUi(testing = false, message = onDeviceUnavailableMessage(), success = false)
+            }
+            return
+        }
         val cleanBase = baseUrl.trim()
         val cleanModel = model.trim()
         val key = keyInput.trim().ifBlank { aiApiKey.orEmpty() }
@@ -441,17 +519,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun savedAiConfig(): AiConfig? {
         val state = _aiSettings.value
+        if (state.engine != AiEngine.BYOK) return null
         val key = aiApiKey ?: return null
         if (AiProtocols.configProblem(state.provider, state.baseUrl, state.model, key) != null) return null
         return AiConfig(provider = state.provider, baseUrl = state.baseUrl, model = state.model, apiKey = key)
     }
 
-    private fun aiSettingsMissingMessage(): String =
-        if (!_aiSettings.value.hasKey) {
+    private fun aiSettingsMissingMessage(): String = when {
+        _aiSettings.value.engine == AiEngine.ON_DEVICE -> onDeviceUnavailableMessage()
+        !_aiSettings.value.hasKey ->
             "No AI key is set. Open AI settings and add your own key, base URL and model."
-        } else {
-            "AI settings are incomplete. Add a base URL and model in AI settings."
-        }
+        else -> "AI settings are incomplete. Add a base URL and model in AI settings."
+    }
 
     fun clearBrainDumpError() {
         if (!_brainDump.value.busy && _brainDump.value.error != null) {
@@ -467,6 +546,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (_brainDump.value.busy) return
+        if (_aiSettings.value.engine == AiEngine.ON_DEVICE) {
+            if (!onDeviceCapability.available) {
+                _brainDump.value = BrainDumpUiState(error = onDeviceUnavailableMessage())
+                return
+            }
+            _brainDump.value = BrainDumpUiState(busy = true)
+            viewModelScope.launch {
+                try {
+                    val titles = repository.allNoteTitles()
+                    val proposals = withContext(Dispatchers.Default) {
+                        onDeviceModel.splitBrainDump(body, titles, LocalDate.now())
+                    }
+                    if (proposals.isEmpty()) {
+                        _brainDump.value = BrainDumpUiState(error = "Write or paste some text first.")
+                    } else {
+                        _brainDump.value = BrainDumpUiState()
+                        _brainDumpEvents.emit(BrainDumpEvent.Proposals(proposals))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    _brainDump.value = BrainDumpUiState(error = "The on-device model could not split the text. Nothing was saved. Your text is still here.")
+                }
+            }
+            return
+        }
         val config = savedAiConfig()
         if (config == null) {
             _brainDump.value = BrainDumpUiState(error = aiSettingsMissingMessage())
@@ -591,6 +696,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (_chat.value.busy) return
+        if (_aiSettings.value.engine == AiEngine.ON_DEVICE) {
+            if (!onDeviceCapability.available) {
+                _chat.update { it.copy(error = onDeviceUnavailableMessage()) }
+                return
+            }
+            _chat.update { it.copy(busy = true, error = null) }
+            viewModelScope.launch {
+                try {
+                    val pack = repository.buildContextPack(clean)
+                    val result = withContext(Dispatchers.Default) { onDeviceModel.answer(clean, pack) }
+                    when (result) {
+                        is RetrievalResult.Error -> _chat.update {
+                            it.copy(busy = false, error = result.message)
+                        }
+                        is RetrievalResult.Answered -> {
+                            val answer = result.answer
+                            val message = AiChatMessage(
+                                id = ++nextChatMessageId,
+                                question = clean,
+                                answer = answer.answer,
+                                sources = answer.sources,
+                                notCovered = answer.notCovered,
+                                pack = pack
+                            )
+                            _chat.update { state ->
+                                state.copy(busy = false, error = null, messages = state.messages + message)
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    _chat.update {
+                        it.copy(busy = false, error = "The on-device answer could not finish. Nothing was shown. Try again.")
+                    }
+                }
+            }
+            return
+        }
         val config = savedAiConfig()
         if (config == null) {
             _chat.update { it.copy(error = aiSettingsMissingMessage()) }

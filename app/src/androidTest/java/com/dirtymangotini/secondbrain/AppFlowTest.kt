@@ -115,7 +115,7 @@ class AppFlowTest {
         // 9. Settings shows the version, the narrow internet use, and export/restore actions.
         rule.onNodeWithTag("tab_settings").performClick()
         waitForText("APP UPDATES")
-        waitForText("Second Brain 0.3.0", substring = true)
+        waitForText("Second Brain 0.4.0", substring = true)
         rule.onNodeWithTag("export_markdown").performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("export_text").performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("export_json").performScrollTo().assertIsDisplayed()

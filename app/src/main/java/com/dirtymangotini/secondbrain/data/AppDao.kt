@@ -108,4 +108,18 @@ interface AppDao {
 
     @Query("DELETE FROM notes")
     suspend fun clearNotes()
+
+    // ---------------------------------------------------------------- Meaning index (on phone)
+
+    @Query("SELECT * FROM note_embeddings")
+    suspend fun getAllEmbeddings(): List<NoteEmbeddingEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEmbedding(row: NoteEmbeddingEntity)
+
+    @Query("DELETE FROM note_embeddings WHERE noteId = :noteId")
+    suspend fun deleteEmbedding(noteId: Long)
+
+    @Query("DELETE FROM note_embeddings")
+    suspend fun clearEmbeddings()
 }

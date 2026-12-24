@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.dirtymangotini.secondbrain.AiSettingsUi
+import com.dirtymangotini.secondbrain.domain.ai.AiEngine
 import com.dirtymangotini.secondbrain.ui.theme.Ink
 import com.dirtymangotini.secondbrain.ui.theme.Muted
 
@@ -38,12 +39,17 @@ fun AiHubScreen(
     ) {
         ScreenHeader(
             "AI",
-            "Use your own key. Your notes stay on the phone until you choose to send a brain dump or a context pack."
+            "Use the optional on-device model with no key, or your own key. Your notes stay on the phone unless you choose to send a brain dump or a context pack to your provider."
         )
 
         PaperCard {
             SectionLabel("Status")
             val status = when {
+                settings.engine == AiEngine.ON_DEVICE && settings.onDeviceAvailable ->
+                    "AI is on with the on-device model. No key is used. Nothing leaves this phone."
+                settings.engine == AiEngine.ON_DEVICE ->
+                    (settings.onDeviceReason ?: "The on-device model is not available on this phone.") +
+                        " On-device AI is off. Use your own key, or the no-key options in Brain dump and Ask your notes."
                 settings.ready ->
                     "AI is on with ${settings.provider.label} (${settings.model}). Calls go only to ${settings.baseUrl} using your saved key."
                 settings.hasKey ->
@@ -66,10 +72,16 @@ fun AiHubScreen(
                     .defaultMinSize(minHeight = 48.dp)
                     .testTag("open_ai_settings")
             ) {
-                Text(if (settings.hasKey) "AI provider settings" else "Add an AI key in settings")
+                Text(
+                    when {
+                        settings.engine == AiEngine.ON_DEVICE -> "AI settings"
+                        settings.hasKey -> "AI provider settings"
+                        else -> "Add an AI key in settings"
+                    }
+                )
             }
             Text(
-                text = "Your key is encrypted with Android Keystore. It never goes into backups, exports or logs.",
+                text = "With your own key, the key is encrypted with Android Keystore. It never goes into backups, exports or logs. The on-device model needs no key and no network.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Muted,
                 modifier = Modifier.padding(top = 8.dp)
@@ -96,7 +108,7 @@ fun AiHubScreen(
                 Text("Open Brain dump")
             }
             Text(
-                text = "No key? You can still save the text as one note or split it on this phone with no AI and no network.",
+                text = "With the on-device model, splitting runs here with no key and no network. With no AI at all, you can still save the text as one note or split it on this phone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Muted,
                 modifier = Modifier.padding(top = 8.dp)
@@ -123,14 +135,14 @@ fun AiHubScreen(
                 Text("Open Ask your notes")
             }
             Text(
-                text = "No key? You can still type a question and preview the context pack. Archived notes are not searched.",
+                text = "With the on-device model, answers are quoted from your notes with real sources and no key. With no AI, you can still preview the context pack. Archived notes are not searched.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Muted,
                 modifier = Modifier.padding(top = 8.dp)
             )
         }
         Text(
-            text = "AI never runs on its own. Nothing is sent at app start, and no provider is set by default.",
+            text = "AI never runs on its own. Nothing is sent at app start. The on-device model stays on this phone, and no provider is set by default.",
             style = MaterialTheme.typography.bodySmall,
             color = Muted,
             modifier = Modifier.padding(bottom = 12.dp)

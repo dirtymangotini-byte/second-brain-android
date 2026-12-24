@@ -17,6 +17,9 @@ import com.dirtymangotini.secondbrain.domain.ai.NoteCandidate
 import com.dirtymangotini.secondbrain.domain.ai.NoteProposal
 import com.dirtymangotini.secondbrain.domain.ai.Proposals
 import com.dirtymangotini.secondbrain.domain.normalizeTags
+import com.dirtymangotini.secondbrain.domain.search.EmbeddingCodec
+import com.dirtymangotini.secondbrain.domain.search.EmbeddingModel
+import com.dirtymangotini.secondbrain.domain.search.OnPhoneEmbeddingModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -27,7 +30,11 @@ import java.util.Locale
 enum class ExportKind { MARKDOWN_ZIP, TEXT_ZIP, JSON }
 
 /** All reads and writes of local notes. No network code lives in this class. */
-class AppRepository(context: Context, private val db: AppDatabase) {
+class AppRepository(
+    context: Context,
+    private val db: AppDatabase,
+    val embeddingModel: EmbeddingModel = OnPhoneEmbeddingModel
+) {
 
     private val appContext = context.applicationContext
     private val dao = db.appDao()
@@ -216,6 +223,50 @@ class AppRepository(context: Context, private val db: AppDatabase) {
         )
     }
 
+    /**
+     * Finds notes by meaning on the phone. Only notes with a current vector in the local
+     * index can match. Notes still waiting for the background index are skipped, and the
+     * Search screen says how many are not indexed yet.
+     */
+    suspend fun searchByMeaning(query: String, includeArchived: Boolean): List<SearchHit> {
+        val clean = query.trim()
+        if (clean.isEmpty()) return emptyList()
+        val queryVector = withContext(Dispatchers.Default) { embeddingModel.embed(clean) }
+        if (queryVector.isEmpty()) return emptyList()
+        val rows = dao.getAllEmbeddings()
+            .filter { it.modelId == embeddingModel.id && it.dimensions == embeddingModel.dimensions }
+            .associateBy { it.noteId }
+        if (rows.isEmpty()) return emptyList()
+        val items = dao.getAllNotes()
+        val hits = ArrayList<SearchHit>()
+        for (item in items) {
+            if (item.note.archived && !includeArchived) continue
+            val row = rows[item.note.id] ?: continue
+            val text = EmbeddingIndexer.noteText(item)
+            if (row.contentHash != EmbeddingCodec.contentHash(embeddingModel.id, text)) continue
+            val vector = EmbeddingCodec.decode(row.vector)
+            val score = EmbeddingCodec.cosine(queryVector, vector)
+            if (score < EmbeddingIndexer.MIN_SCORE) continue
+            val tags = item.tags.map { it.name }
+            hits += SearchHit(
+                noteId = item.note.id,
+                title = item.note.title,
+                snippet = SearchQuery.snippet(item.note.body, tags, clean),
+                tags = tags,
+                inInbox = item.note.inInbox,
+                archived = item.note.archived,
+                pinned = item.note.pinned,
+                updatedAt = item.note.updatedAt,
+                score = score
+            )
+        }
+        return hits.sortedWith(
+            compareByDescending<SearchHit> { it.score ?: 0f }
+                .thenByDescending { it.pinned }
+                .thenByDescending { it.updatedAt }
+        ).take(50)
+    }
+
     // ---------------------------------------------------------------- AI local helpers
 
     /** Titles of active notes, used for link suggestions and local splitting. */
@@ -286,6 +337,15 @@ class AppRepository(context: Context, private val db: AppDatabase) {
                     }
             }
         }
+        // Meaning hits add notes that share meaning but not the question's words.
+        if (terms.isNotEmpty()) {
+            runCatching { searchByMeaning(question, includeArchived = false) }
+                .getOrDefault(emptyList())
+                .forEach { hit ->
+                    val semantic = 400 + ((hit.score ?: 0f) * 500f).toInt()
+                    scores[hit.noteId] = (scores[hit.noteId] ?: 0) + semantic
+                }
+        }
         val updatedAt = active.associate { it.note.id to it.note.updatedAt }
         val rankedIds = scores.entries
             .sortedWith(
@@ -314,6 +374,7 @@ class AppRepository(context: Context, private val db: AppDatabase) {
             dao.clearTasks()
             dao.clearTags()
             dao.clearLinks()
+            dao.clearEmbeddings()
             dao.clearNotes()
 
             val now = System.currentTimeMillis()
@@ -407,6 +468,8 @@ class AppRepository(context: Context, private val db: AppDatabase) {
                 if (!previous.containsKey(key)) previous[key] = link.targetNoteId
             }
         }
+        // The old meaning vector no longer matches the text. The background indexer rebuilds it.
+        dao.deleteEmbedding(noteId)
         dao.deleteLinksForSource(noteId)
         val rows = WikiLinks.parse(note.body).mapNotNull { label ->
             val key = WikiLinks.normalizeTitle(label)

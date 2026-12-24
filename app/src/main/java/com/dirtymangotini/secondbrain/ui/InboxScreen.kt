@@ -55,6 +55,8 @@ fun InboxScreen(
     onFile: (Long) -> Unit,
     onDaily: () -> Unit,
     onNewNote: () -> Unit,
+    reviewCount: Int = 0,
+    onOpenReview: () -> Unit = {},
     modifier: Modifier = Modifier,
     focusQuickCapture: Int = 0
 ) {
@@ -136,6 +138,28 @@ fun InboxScreen(
                 Icon(Icons.Rounded.Today, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Daily note · $todayLabel")
+            }
+        }
+        item {
+            PaperCard {
+                SectionLabel("Review")
+                Text(
+                    text = if (reviewCount == 0) {
+                        "Backlog is clear: no tasks due now, no open loops, no stale notes and nothing left in the Inbox."
+                    } else {
+                        "$reviewCount ${if (reviewCount == 1) "item needs" else "items need"} a look: tasks now due, open loops, stale notes and notes left in the Inbox."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(top = 8.dp).testTag("review_summary")
+                )
+                OutlinedButton(
+                    onClick = onOpenReview,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp).testTag("open_review")
+                ) {
+                    Text(if (reviewCount == 0) "Open review" else "Review backlog · $reviewCount")
+                }
             }
         }
         item {

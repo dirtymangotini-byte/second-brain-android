@@ -119,7 +119,9 @@ data class SearchHit(
     val inInbox: Boolean,
     val archived: Boolean,
     val pinned: Boolean,
-    val updatedAt: Long
+    val updatedAt: Long,
+    /** Meaning similarity score for meaning search; null for a keyword hit. */
+    val score: Float? = null
 )
 
 /**
@@ -158,4 +160,29 @@ data class NoteLinkRow(
     @ColumnInfo(name = "targetTitle") val targetTitle: String,
     @ColumnInfo(name = "currentTitle") val currentTitle: String?,
     @ColumnInfo(name = "currentArchived") val currentArchived: Boolean?
+)
+
+/**
+ * One note's meaning vector, built on the phone by the bundled embedding model.
+ * [contentHash] covers the model ID and the note text, so an edited note is indexed
+ * again. This table is private, local and is not part of exports or backups.
+ */
+@Entity(
+    tableName = "note_embeddings",
+    foreignKeys = [
+        ForeignKey(
+            entity = NoteEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["noteId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ]
+)
+data class NoteEmbeddingEntity(
+    @PrimaryKey val noteId: Long,
+    val modelId: String,
+    val contentHash: String,
+    val dimensions: Int,
+    val vector: ByteArray,
+    val updatedAt: Long
 )

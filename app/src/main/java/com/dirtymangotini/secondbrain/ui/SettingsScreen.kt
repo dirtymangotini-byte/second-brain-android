@@ -33,6 +33,7 @@ fun SettingsScreen(
     update: UpdateUiState,
     aiSummary: String,
     onOpenAiSettings: () -> Unit,
+    onOpenChangelog: () -> Unit,
     canInstall: () -> Boolean,
     onCheckUpdates: () -> Unit,
     onDownloadUpdate: () -> Unit,
@@ -50,7 +51,7 @@ fun SettingsScreen(
             .testTag("settings_screen"),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        ScreenHeader("Settings", "AI, updates, backups and plain facts about your data.")
+        ScreenHeader("Settings", "AI, updates, what's new, backups and plain facts about your data.")
 
         PaperCard {
             SectionLabel("AI (your own key)")
@@ -61,7 +62,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(top = 8.dp).testTag("ai_settings_summary")
             )
             Text(
-                text = "AI is off until you add your own key. No provider is set by default. Your key is encrypted with Android Keystore and stays on this phone.",
+                text = "AI is off until you choose the on-device model or add your own key. The on-device model needs no key and no network. With your own key, the key is encrypted with Android Keystore and stays on this phone. No provider is set by default.",
                 style = MaterialTheme.typography.bodySmall,
                 color = Muted,
                 modifier = Modifier.padding(top = 6.dp)
@@ -163,6 +164,17 @@ fun SettingsScreen(
         }
 
         PaperCard {
+            SectionLabel("What's new")
+            Text(
+                text = "Read the changelog bundled with this app. It works offline, newest version first, back to v0.1.0.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = Ink,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            SettingsButton("What's new", "open_changelog", Modifier.padding(top = 10.dp), onClick = onOpenChangelog)
+        }
+
+        PaperCard {
             SectionLabel("Your data")
             Text(
                 text = "Exports go through Android's file picker. Nothing is uploaded. A JSON backup can be restored on this phone or a new one.",
@@ -196,12 +208,14 @@ fun SettingsScreen(
                 text = "• No account, no cloud sync, no analytics, no server of ours, no Firebase.\n" +
                     "• Notes live in a private database on this phone. Android backup and device transfer are off.\n" +
                     "• INTERNET is used for the GitHub update check and APK download, and for AI calls you start with your own key to the provider you enter in AI settings.\n" +
+                    "• Meaning search uses a bundled model on this phone. It needs no key and never uses the network.\n" +
+                    "• The optional on-device model and the Review screen run on this phone with no key and no network.\n" +
                     "• Your AI key is encrypted with Android Keystore. It is never stored in plain text, exports, backups or logs.\n" +
-                    "• AI sends only what you see in the preview: brain dump text, note titles, or the context pack for a question. No AI call happens without your tap.\n" +
+                    "• With your own key, AI sends only what you see in the preview: brain dump text, note titles, or the context pack for a question. No AI call happens without your tap.\n" +
                     "• RECORD_AUDIO is used only while you tap Voice memo. Speech runs on-device, in English, with no cloud speech fallback.\n" +
                     "• Shared text, the widget and the tile only add text to your local Inbox. Shared pages are not fetched.\n" +
                     "• REQUEST_INSTALL_PACKAGES lets Second Brain hand a downloaded update to Android's installer. Android still asks you.\n" +
-                    "• With no AI key, every note feature works offline and AI stays off.",
+                    "• With no AI key and no on-device model, every note feature, meaning search, Review and What's new work offline and AI stays off.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = Ink,
                 modifier = Modifier.padding(top = 8.dp)

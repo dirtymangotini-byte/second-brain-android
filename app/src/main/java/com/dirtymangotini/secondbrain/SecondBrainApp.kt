@@ -41,16 +41,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.dirtymangotini.secondbrain.data.ExportKind
+import com.dirtymangotini.secondbrain.domain.ChangelogParser
+import com.dirtymangotini.secondbrain.domain.ReviewPlanner
+import com.dirtymangotini.secondbrain.domain.ai.AiEngine
 import com.dirtymangotini.secondbrain.domain.ai.NoteProposal
+import com.dirtymangotini.secondbrain.domain.search.SearchMode
 import com.dirtymangotini.secondbrain.ui.AiChatScreen
 import com.dirtymangotini.secondbrain.ui.AiHubScreen
 import com.dirtymangotini.secondbrain.ui.AiSettingsScreen
 import com.dirtymangotini.secondbrain.ui.BacklinkItem
 import com.dirtymangotini.secondbrain.ui.BrainDumpConfirmScreen
 import com.dirtymangotini.secondbrain.ui.BrainDumpScreen
+import com.dirtymangotini.secondbrain.ui.ChangelogScreen
 import com.dirtymangotini.secondbrain.ui.InboxScreen
 import com.dirtymangotini.secondbrain.ui.NoteEditorScreen
 import com.dirtymangotini.secondbrain.ui.NotesScreen
+import com.dirtymangotini.secondbrain.ui.ReviewScreen
 import com.dirtymangotini.secondbrain.ui.SearchScreen
 import com.dirtymangotini.secondbrain.ui.SettingsScreen
 import com.dirtymangotini.secondbrain.ui.TasksScreen
@@ -64,6 +70,7 @@ import com.dirtymangotini.secondbrain.ui.theme.SageSoft
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.LocalDate
 
 private data class BottomTab(val id: String, val label: String, val icon: ImageVector)
 
@@ -79,9 +86,13 @@ fun SecondBrainApp(vm: MainViewModel) {
     val aiTest by vm.aiTest.collectAsStateWithLifecycle()
     val brainDump by vm.brainDump.collectAsStateWithLifecycle()
     val chat by vm.chat.collectAsStateWithLifecycle()
+    val embeddingIndex by vm.embeddingIndex.collectAsStateWithLifecycle()
 
     var tab by rememberSaveable { mutableStateOf("inbox") }
     var aiScreen by rememberSaveable { mutableStateOf("hub") }
+    var searchMode by rememberSaveable { mutableStateOf(SearchMode.KEYWORD.id) }
+    var showReview by rememberSaveable { mutableStateOf(false) }
+    var showChangelog by rememberSaveable { mutableStateOf(false) }
     var brainDumpText by rememberSaveable { mutableStateOf("") }
     var dumpProposals by remember { mutableStateOf<List<NoteProposal>?>(null) }
     var editorTarget by remember { mutableStateOf<Long?>(null) }
@@ -92,6 +103,14 @@ fun SecondBrainApp(vm: MainViewModel) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val reviewPlan = remember(notes, tasks) { ReviewPlanner.plan(notes, tasks, LocalDate.now()) }
+    val changelog = remember(context) {
+        runCatching {
+            context.assets.open("changelog.md").bufferedReader(Charsets.UTF_8).use { reader ->
+                ChangelogParser.parse(reader.readText())
+            }
+        }.getOrDefault(emptyList())
+    }
 
     LaunchedEffect(Unit) {
         vm.messages.collect { snackbar.showSnackbar(it) }
@@ -190,7 +209,26 @@ fun SecondBrainApp(vm: MainViewModel) {
 
     val editingId = editorTarget
     val proposals = dumpProposals
-    if (editingId != null) {
+    if (showChangelog) {
+        ChangelogScreen(
+            entries = changelog,
+            currentVersion = BuildConfig.VERSION_NAME,
+            onBack = { showChangelog = false }
+        )
+    } else if (showReview) {
+        ReviewScreen(
+            notes = notes,
+            tasks = tasks,
+            onBack = { showReview = false },
+            onToggleTask = vm::toggleTask,
+            onOpenNote = { id ->
+                showReview = false
+                editorTarget = id
+            },
+            onFileNote = vm::fileNote,
+            onArchiveNote = { id -> vm.setArchived(id, true) }
+        )
+    } else if (editingId != null) {
         val existing = if (editingId == 0L) null else notes.firstOrNull { it.note.id == editingId }
         val editingNoteId = editingId.takeIf { it != 0L }
         val noteLinks = if (editingNoteId == null) emptyList() else links.filter { it.sourceNoteId == editingNoteId }
@@ -291,6 +329,8 @@ fun SecondBrainApp(vm: MainViewModel) {
                         onFile = vm::fileNote,
                         onDaily = vm::openDailyNote,
                         onNewNote = { editorTarget = 0L },
+                        reviewCount = reviewPlan.totalItems,
+                        onOpenReview = { showReview = true },
                         modifier = Modifier.weight(1f),
                         focusQuickCapture = quickCaptureTick
                     )
@@ -310,6 +350,12 @@ fun SecondBrainApp(vm: MainViewModel) {
                         query = searchText,
                         includeArchived = includeArchived,
                         results = results,
+                        mode = SearchMode.fromId(searchMode),
+                        indexState = embeddingIndex,
+                        onModeChange = {
+                            searchMode = it.id
+                            vm.setSearchMode(it)
+                        },
                         onQueryChange = {
                             searchText = it
                             vm.setSearchQuery(it)
@@ -326,12 +372,12 @@ fun SecondBrainApp(vm: MainViewModel) {
                             settings = aiSettings,
                             test = aiTest,
                             onBack = { aiScreen = "hub" },
-                            onSave = { provider, baseUrl, model, key ->
-                                vm.saveAiSettings(provider, baseUrl, model, key)
+                            onSave = { engine, provider, baseUrl, model, key ->
+                                vm.saveAiSettings(engine, provider, baseUrl, model, key)
                             },
                             onRemoveKey = vm::removeAiKey,
-                            onTest = { provider, baseUrl, model, key ->
-                                vm.testAiConnection(provider, baseUrl, model, key)
+                            onTest = { engine, provider, baseUrl, model, key ->
+                                vm.testAiConnection(engine, provider, baseUrl, model, key)
                             },
                             modifier = Modifier.weight(1f)
                         )
@@ -378,6 +424,11 @@ fun SecondBrainApp(vm: MainViewModel) {
                     else -> SettingsScreen(
                         update = update,
                         aiSummary = when {
+                            aiSettings.engine == AiEngine.ON_DEVICE && aiSettings.onDeviceAvailable ->
+                                "AI is on with the on-device model. No key is used. Nothing leaves this phone."
+                            aiSettings.engine == AiEngine.ON_DEVICE ->
+                                (aiSettings.onDeviceReason ?: "The on-device model is not available on this phone.") +
+                                    " On-device AI is off. Use your own key or the no-key local options."
                             !aiSettings.hasKey -> "No AI key is set. AI is off. Notes stay local."
                             !aiSettings.ready -> "A key is saved, but the base URL or model is missing."
                             else -> "AI is on with ${aiSettings.provider.label} (${aiSettings.model}). Calls go only to ${aiSettings.baseUrl} using your saved key."
@@ -386,6 +437,7 @@ fun SecondBrainApp(vm: MainViewModel) {
                             aiScreen = "settings"
                             tab = "ai"
                         },
+                        onOpenChangelog = { showChangelog = true },
                         canInstall = { vm.canInstallUpdates() },
                         onCheckUpdates = vm::checkForUpdates,
                         onDownloadUpdate = vm::downloadUpdate,

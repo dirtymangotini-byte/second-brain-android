@@ -2,6 +2,7 @@ package com.dirtymangotini.secondbrain.ai
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.dirtymangotini.secondbrain.domain.ai.AiEngine
 import com.dirtymangotini.secondbrain.domain.ai.AiProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,6 +67,27 @@ class AiSettingsStoreTest {
         assertNull(prefs.getString(AiSettingsStore.KEY_SECRET, null))
         assertFalse(store.load().hasKey)
         assertFalse(prefs.all.values.joinToString("|") { it.toString() }.contains("my-secret-key"))
+    }
+
+    @Test
+    fun engineChoiceIsStoredSeparatelyAndOnDeviceNeedsNoKey() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val prefs = context.getSharedPreferences(AiSettingsStore.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().clear().commit()
+        val store = AiSettingsStore(context, FakeCipher())
+
+        assertEquals(AiEngine.BYOK, store.load().engine)
+        store.save(AiProvider.OPENAI_COMPATIBLE, "", "", null, AiEngine.ON_DEVICE)
+        val onDevice = store.load()
+        assertEquals(AiEngine.ON_DEVICE, onDevice.engine)
+        assertFalse(onDevice.hasKey)
+        assertNull(onDevice.apiKey)
+
+        store.save(AiProvider.ANTHROPIC, "https://api.anthropic.com", "claude-test", "secret-key", AiEngine.BYOK)
+        val byok = store.load()
+        assertEquals(AiEngine.BYOK, byok.engine)
+        assertEquals("secret-key", byok.apiKey)
+        assertFalse(prefs.all.values.joinToString("|") { it.toString() }.contains("secret-key"))
     }
 
     @Test

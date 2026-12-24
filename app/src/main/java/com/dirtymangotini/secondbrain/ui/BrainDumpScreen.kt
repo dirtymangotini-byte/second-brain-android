@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.dirtymangotini.secondbrain.AiSettingsUi
 import com.dirtymangotini.secondbrain.BrainDumpUiState
+import com.dirtymangotini.secondbrain.domain.ai.AiEngine
 import com.dirtymangotini.secondbrain.ui.theme.Danger
 import com.dirtymangotini.secondbrain.ui.theme.Ink
 import com.dirtymangotini.secondbrain.ui.theme.Muted
@@ -59,12 +60,22 @@ fun BrainDumpScreen(
 
         if (!settings.ready) {
             PaperCard(modifier = Modifier.testTag("brain_dump_no_key")) {
-                SectionLabel(if (!settings.hasKey) "No key is set" else "AI settings are incomplete")
+                SectionLabel(
+                    when {
+                        settings.engine == AiEngine.ON_DEVICE -> "On-device model unavailable"
+                        !settings.hasKey -> "No key is set"
+                        else -> "AI settings are incomplete"
+                    }
+                )
                 Text(
-                    text = if (!settings.hasKey) {
-                        "No AI key is set. AI splitting is off. You can save this as one plain note, or split it on this phone into drafts you check first. Neither path uses the network."
-                    } else {
-                        "A key is saved, but the base URL or model is missing. Add them in AI settings. You can still save this as one plain note or split it on this phone."
+                    text = when {
+                        settings.engine == AiEngine.ON_DEVICE ->
+                            (settings.onDeviceReason ?: "The on-device model is not available on this phone.") +
+                                " Fall back: save this as one plain note, or split it on this phone into drafts you check first. Neither path uses the network."
+                        !settings.hasKey ->
+                            "No AI key is set. AI splitting is off. You can save this as one plain note, or split it on this phone into drafts you check first. Neither path uses the network."
+                        else ->
+                            "A key is saved, but the base URL or model is missing. Add them in AI settings. You can still save this as one plain note or split it on this phone."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = Ink,
@@ -84,9 +95,13 @@ fun BrainDumpScreen(
             }
         } else {
             PaperCard {
-                SectionLabel("AI is ready")
+                SectionLabel(if (settings.engine == AiEngine.ON_DEVICE) "On-device AI is ready" else "AI is ready")
                 Text(
-                    text = "Split with AI sends the text below and your note titles to ${settings.provider.label} at ${settings.baseUrl} using your key. It does not send other note bodies. The assistant cannot save anything; only your tap on Save kept does.",
+                    text = if (settings.engine == AiEngine.ON_DEVICE) {
+                        "Split with AI runs on this phone with the built-in on-device model. It splits the text below into drafts and reads #tags, checklist tasks, dates and existing note titles. No key, no network and nothing leaves this phone. Nothing is saved until you tap Save kept."
+                    } else {
+                        "Split with AI sends the text below and your note titles to ${settings.provider.label} at ${settings.baseUrl} using your key. It does not send other note bodies. The assistant cannot save anything; only your tap on Save kept does."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = Ink,
                     modifier = Modifier.padding(top = 8.dp).testTag("brain_dump_ai_disclosure")
@@ -104,7 +119,11 @@ fun BrainDumpScreen(
             modifier = Modifier.fillMaxWidth().testTag("brain_dump_input")
         )
         Text(
-            text = "Nothing here is sent until you tap Split with AI. Split on this phone never uses the network.",
+            text = if (settings.engine == AiEngine.ON_DEVICE) {
+                "On-device mode sends nothing anywhere. Split on this phone never uses the network."
+            } else {
+                "Nothing here is sent until you tap Split with AI. Split on this phone never uses the network."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = Muted
         )
@@ -135,7 +154,7 @@ fun BrainDumpScreen(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Splitting with AI…")
+                    Text(if (settings.engine == AiEngine.ON_DEVICE) "Splitting on this phone…" else "Splitting with AI…")
                 } else {
                     Text("Split with AI")
                 }
