@@ -72,7 +72,7 @@ class AppFlowTest {
         // 4. Tasks lists the open task with a due date. Ticking it clears the list.
         rule.onNodeWithTag("tab_tasks").performClick()
         waitForText("Call Sam about boxes")
-        waitForText("Upcoming")
+        waitForText("UPCOMING")
         rule.onNodeWithTag("task_checkbox").performClick()
         waitForText("No open tasks")
 
@@ -114,7 +114,7 @@ class AppFlowTest {
 
         // 9. Settings shows the version, the narrow internet use, and export/restore actions.
         rule.onNodeWithTag("tab_settings").performClick()
-        waitForText("App updates")
+        waitForText("APP UPDATES")
         waitForText("Second Brain 0.1.0", substring = true)
         rule.onNodeWithTag("export_markdown").performScrollTo().assertIsDisplayed()
         rule.onNodeWithTag("export_text").performScrollTo().assertIsDisplayed()
