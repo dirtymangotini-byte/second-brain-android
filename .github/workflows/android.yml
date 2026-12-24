@@ -148,20 +148,20 @@ jobs:
           cat > release-notes.md <<EOF
           Version ${VERSION} · build ${BUILD}
 
-          Second Brain ${VERSION} is the first phone-first notebook build.
+          Second Brain ${VERSION} adds faster capture and connections.
 
-          What you can do:
-          - Capture a quick note into the Inbox, or open the editor for a longer note.
-          - Add tags, pin notes, file them out of the Inbox, and archive or restore them.
-          - Write tasks inside notes: - [ ] Call Sam @due(2026-12-31). Open tasks appear in the Tasks tab.
-          - Open one daily note per day. It starts in the Inbox.
-          - Search titles, notes and tags with full-text search, with an option to include archived notes.
-          - Export Markdown or plain text as a zip, back up as JSON, and restore from a JSON backup with a preview.
-          - Check for a newer version in Settings → App updates and install it from inside the app.
+          What is new:
+          - Wiki links: type [[Note name]] in the editor and pick a suggestion as you type.
+          - Links in each note: open a linked note, or create it when no note has that name yet. Links store the target note ID, so renaming the target does not break the link.
+          - Backlinks: each note shows the notes that link to it.
+          - Share into the Inbox: share text or a link from another app. Shared pages are not fetched and no preview is made.
+          - Home screen widget and Quick Settings tile: one tap opens the Inbox with the quick capture box and keyboard ready.
+          - Voice memo: tap Voice memo in the editor. Android on-device speech adds recognised English text to the editable note. No cloud speech fallback. If on-device speech or the English pack is missing, type instead.
+          - P1 features stay: quick capture, tags, pin, archive, tasks, daily note, full-text search, exports, JSON restore and the in-app updater.
 
           APK: second-brain-${VERSION}-debug.apk (versionName ${VERSION}, versionCode ${{ steps.version.outputs.code }}, build ${BUILD}, commit ${{ github.sha }}).
 
-          Not in this build: wiki links and backlinks, share-into-app, widget or voice capture, AI, meaning search and the weekly review. Sources are in the README.
+          Not in this build: AI, meaning search, weekly review, reminders, image or file sharing, cloud speech. Sources are in the README.
           EOF
           gh release create "v${VERSION}" "dist/second-brain-${VERSION}-debug.apk" \
             --repo "$GITHUB_REPOSITORY" \
@@ -190,6 +190,12 @@ jobs:
           if gh release view android-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload android-latest "dist/second-brain-${VERSION}-debug.apk" \
               --repo "$GITHUB_REPOSITORY" --clobber
+            # Keep exactly one APK asset on android-latest. Remove older APK names after
+            # the new one is uploaded, so the catch-up page never has two APKs at once.
+            for asset in $(gh release view android-latest --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets[].name' | grep -v "^second-brain-${VERSION}-debug.apk$" || true); do
+              gh release delete-asset android-latest "$asset" --repo "$GITHUB_REPOSITORY" --yes
+            done
             gh release edit android-latest \
               --repo "$GITHUB_REPOSITORY" \
               --title "Second Brain — Android APK" \
