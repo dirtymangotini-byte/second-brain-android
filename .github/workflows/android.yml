@@ -148,20 +148,22 @@ jobs:
           cat > release-notes.md <<EOF
           Version ${VERSION} · build ${BUILD}
 
-          Second Brain ${VERSION} adds an AI layer that uses your own key.
+          Second Brain ${VERSION} adds meaning search on the phone, an optional on-device model, a Review screen and an offline changelog.
 
           What is new:
-          - AI provider settings: pick OpenAI-compatible, Anthropic Claude or Google Gemini, then enter a base URL, model name and your own API key. Test connection says plainly whether the key and model answered.
-          - Your key is encrypted with Android Keystore and kept only on this phone. It is never in plain preferences, exports, JSON backups or logs. No provider is set by default and AI is off until you add a key.
-          - Brain dump: paste a messy stream of thought. AI proposes separate notes, tasks with dates, tags and links to existing notes by title. A confirm screen lets you edit, drop or keep every proposal. Nothing is saved until you tap Save kept. With no key, save as one plain note or split on this phone with no network.
-          - Ask your notes: the context pack is built on the phone from local search results inside a token budget. Preview exactly what is sent. Answers must cite your notes and show tappable sources. If your notes do not cover the question, the answer says so. Failed calls never become answers.
-          - Plain errors for a bad key, wrong base URL, rate limit, no network and model not found.
-          - No account, no analytics, no server of ours, no Firebase. Notes stay local in Room. The only network use is the GitHub updater plus calls you start with your own key to the provider you enter.
-          - P1 and P2 features stay: quick capture, tags, pin, archive, tasks, daily note, full-text search, exports, JSON restore, wiki links, backlinks, share into Inbox, widget, tile, on-device voice memo and the in-app updater.
+          - Meaning search on this phone: the bundled embedding model runs on the phone with no key and no download. Find notes by meaning, not only by the words in them. Search shows whether it is in Keyword mode or Meaning mode. Keyword search works the same as before.
+          - Gradual meaning index: the index builds in small background batches on the phone. The Search screen says plainly how many notes are indexed and how many are not indexed yet.
+          - Optional on-device model: AI entry (Brain dump) and AI retrieval (Ask your notes) work with no key at all. Pick "On this phone (no key)" in AI settings. It splits a brain dump on the phone and answers notes questions by quoting the best matching lines with real note sources. Nothing leaves the phone.
+          - Honest fallback: if the phone reports low memory and cannot run the on-device model, the app says so plainly and falls back to your own key or the no-key local options. Your own-key provider settings, encrypted key and Test connection stay as they were.
+          - Review screen: one place to clear the backlog. It shows tasks now due, open loops, stale notes and notes left in the Inbox. Tick, file, open or archive from one screen.
+          - What's new: the changelog is bundled into the app and opens from Settings → What's new. It works offline, lists versions newest first back to v0.1.0, and marks the installed version.
+          - Room database version 3 adds the private meaning-index table, with a real 2 to 3 migration test. Existing notes are kept and indexed in the background.
+          - No account, no analytics, no server of ours, no Firebase. Notes stay local in Room. Exports and JSON backups stay the same and do not include the meaning index or AI settings.
+          - P1, P2 and P3 features stay: quick capture, tags, pin, archive, tasks, daily note, full-text search, exports, JSON restore, wiki links, backlinks, share into Inbox, widget, tile, on-device voice memo, own-key AI providers and the in-app updater.
 
           APK: second-brain-${VERSION}-debug.apk (versionName ${VERSION}, versionCode ${{ steps.version.outputs.code }}, build ${BUILD}, commit ${{ github.sha }}).
 
-          Not in this build: automatic background AI, cloud sync, accounts, analytics, reminders, image or file sharing. Sources are in the README.
+          Not in this build: automatic background AI, cloud sync, accounts, analytics, reminders, image or file sharing. Sources are in the README and CHANGELOG.md.
           EOF
           gh release create "v${VERSION}" "dist/second-brain-${VERSION}-debug.apk" \
             --repo "$GITHUB_REPOSITORY" \
